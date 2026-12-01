@@ -277,4 +277,20 @@ object DeviceTypeDetector {
             }
         }
     }
+
+    /**
+     * Menentukan apakah Hardware Decoder aktif.
+     * - Smart TV / STB & Smartphone: default true (efisien untuk CPU).
+     * - Standing Tablet / Layar Besar (mis. Amdox MV4 Android 14 MT8786): default false
+     *   agar menggunakan software decoder low-delay (avcodec) tanpa antrean DPB MediaCodec.
+     * Pilihan manual user di Pengaturan selalu diprioritaskan.
+     */
+    fun isHwDecoderEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(
+            context.getString(R.string.pref_application),
+            Context.MODE_PRIVATE
+        )
+        val defaultHw = !isStandingTabletOrLargeScreen(context)
+        return prefs.getBoolean("use_hw_decoder", defaultHw)
+    }
 }

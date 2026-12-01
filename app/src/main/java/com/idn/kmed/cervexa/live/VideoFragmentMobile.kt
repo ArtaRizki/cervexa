@@ -301,6 +301,21 @@ class VideoFragmentMobile : Fragment() {
             applyHardwareBrightness(it)
         }
 
+        // Re-center TextureView setiap kali ukuran videoContainer berubah (misal setelah system bar landscape hilang)
+        binding.videoContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newW = right - left
+            val newH = bottom - top
+            val oldW = oldRight - oldLeft
+            val oldH = oldBottom - oldTop
+            if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0) {
+                binding.videoContainer.post {
+                    if (isAdded && view != null && ivVideoImageResolution.first > 0 && ivVideoImageResolution.second > 0) {
+                        applyIjkLayout()
+                    }
+                }
+            }
+        }
+
         setupGestureDetectors()
         setupButtons()
         setupThumbs()
@@ -490,8 +505,8 @@ class VideoFragmentMobile : Fragment() {
             val finalUrl = if (user.isNotEmpty() && !rtspUrl.contains("//$user"))
                 rtspUrl.replace("rtsp://", "rtsp://$user:$pass@") else rtspUrl
 
-            // === KONFIGURASI LOW-LATENCY & ANTI-SMEARING (RTSP TCP + HW DECODER) ===
-            val useHw = prefs.getBoolean(KEY_USE_HW_DECODER, true)
+            // === KONFIGURASI LOW-LATENCY & ANTI-SMEARING (RTSP TCP + DECODER TUNED) ===
+            val useHw = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
             val player = IjkMediaPlayer().apply {
                 IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_WARN)
 
@@ -519,10 +534,14 @@ class VideoFragmentMobile : Fragment() {
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 1L)
 
                 // ── CODEC (decoder) ──
-                // Default HW decoder aktif (mengikuti switch Pengaturan, default true)
+                // Mengikuti switch Pengaturan (default false di standing tablet agar bebas DPB delay MediaTek)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", if (useHw) 1L else 0L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
+                if (!useHw) {
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", "1")
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "flags", "low_delay")
+                }
                 // Jangan skip deblocking/reference frame agar gambar jernih dan bebas korup
                 setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 0L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_frame", 0L) // AVDISCARD_DEFAULT
@@ -1093,6 +1112,12 @@ class VideoFragmentMobile : Fragment() {
     private fun toggleSystemUI() {
         val window = requireActivity().window
         if (isLandscape()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
             // Landscape: sembunyikan status bar + navigation bar (full immersive)
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
             androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).let {
@@ -1101,6 +1126,12 @@ class VideoFragmentMobile : Fragment() {
                     androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
             // Portrait: tampilkan kembali status bar + navigation bar
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, true)
             androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)

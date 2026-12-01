@@ -66,7 +66,7 @@ class SettingsActivity : AppCompatActivity() {
         rowStreamEngine.setOnClickListener { showStreamEnginePicker() }
 
         // Load nilai awal Hardware & Rotasi
-        val useHw = prefs.getBoolean(KEY_USE_HW_DECODER, true)
+        val useHw = DeviceTypeDetector.isHwDecoderEnabled(this)
         rot = prefs.getInt(KEY_CAMERA_ROTATION_DEG, 0)
         swHw.isChecked = useHw
         tvRotVal.text = "${rot}°"

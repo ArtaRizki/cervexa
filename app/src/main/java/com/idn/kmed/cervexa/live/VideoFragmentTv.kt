@@ -138,6 +138,12 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private var panTyVlc = 0f
     private var panTxPhone = 0f
     private var panTyPhone = 0f
+    private var lastVlcWidth = 0
+    private var lastVlcHeight = 0
+    private var lastVlcVisibleWidth = 0
+    private var lastVlcVisibleHeight = 0
+    private var lastVlcSarNum = 0
+    private var lastVlcSarDen = 0
 
     // =====================================================================
     // Paint objects di-cache di class level
@@ -351,6 +357,32 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         textureView?.apply {
             scaleX = 1f; scaleY = 1f; translationX = 0f; translationY = 0f
             applyHardwareBrightness(this)
+        }
+
+        // Re-center TextureView & VLC viewport setiap kali ukuran videoContainer berubah
+        // (misal setelah status bar / taskbar Android 14 selesai disembunyikan di landscape)
+        binding.videoContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newW = right - left
+            val newH = bottom - top
+            val oldW = oldRight - oldLeft
+            val oldH = oldBottom - oldTop
+            if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0) {
+                binding.videoContainer.post {
+                    if (!isAdded || view == null) return@post
+                    if (lastVlcWidth > 0 && lastVlcHeight > 0) {
+                        applyVlcLayoutAndBaseTransform(
+                            lastVlcWidth,
+                            lastVlcHeight,
+                            lastVlcVisibleWidth,
+                            lastVlcVisibleHeight,
+                            lastVlcSarNum,
+                            lastVlcSarDen
+                        )
+                    } else if (!usePhoneCamera) {
+                        runCatching { mediaPlayer?.vlcVout?.setWindowSize(newW, newH) }
+                    }
+                }
+            }
         }
 
         scaleDetector = ScaleGestureDetector(
@@ -621,24 +653,46 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         binding.vShutterImage.visibility = View.VISIBLE
 
         runCatching {
+            val useHwDecoder = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
+            val isStandingTablet = DeviceTypeDetector.isStandingTabletOrLargeScreen(requireContext())
+            // Standing tablet: cache 30ms (~1 frame) hindari underrun-reset live555 + SW avcodec low-delay
+            // Smart TV/STB murni: pertahankan konfigurasi 0ms + HW decoder yang sudah terbukti lancar
+            val cacheMs = if (isStandingTablet) 30 else 0
             val options = arrayListOf(
                 "--rtsp-tcp",
-                "--network-caching=0",
-                "--live-caching=0",
+                "--network-caching=$cacheMs",
+                "--live-caching=$cacheMs",
                 "--file-caching=0",
                 "--clock-jitter=0",
                 "--clock-synchro=0",
+                "--rtsp-frame-buffer-size=200000",
                 "--no-audio",
+                "--no-stats",
                 "--drop-late-frames",
                 "--skip-frames",
                 "--avcodec-skiploopfilter=4",
                 "--avcodec-fast"
+            )
+            if (!useHwDecoder) {
+                // Nonaktifkan HW MediaCodec untuk hindari antrean DPB 8-16 frame MediaTek Android 14,
+                // dan pakai 1 thread agar FFmpeg tidak menambah latency frame-level multithreading.
+                options.add("--avcodec-hw=none")
+                options.add("--avcodec-threads=1")
+            }
+            Log.i(
+                TAG,
+                "Starting LibVLC stream (useHwDecoder=$useHwDecoder, standingTablet=$isStandingTablet, cacheMs=$cacheMs)"
             )
             libVlc = LibVLC(requireContext(), options)
             mediaPlayer = MediaPlayer(libVlc)
 
             val vout = mediaPlayer!!.vlcVout
             vout.setVideoView(textureView)
+            val initW = binding.videoContainer.width
+            val initH = binding.videoContainer.height
+            if (initW > 0 && initH > 0) {
+                vout.setWindowSize(initW, initH)
+            }
             vout.addCallback(this)
             vout.attachViews(newVideoLayoutListener)
 
@@ -649,8 +703,18 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                 rawUrl.replace("rtsp://", "rtsp://$user:$pass@") else rawUrl
 
             val media = Media(libVlc, Uri.parse(finalUrl))
-            media.addOption(":network-caching=0")
+            media.setHWDecoderEnabled(useHwDecoder, false)
+            media.addOption(":rtsp-tcp")
+            media.addOption(":network-caching=$cacheMs")
+            media.addOption(":live-caching=$cacheMs")
+            media.addOption(":clock-jitter=0")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":rtsp-frame-buffer-size=200000")
             media.addOption(":no-audio")
+            if (!useHwDecoder) {
+                media.addOption(":avcodec-hw=none")
+                media.addOption(":avcodec-threads=1")
+            }
             mediaPlayer?.media = media
             media.release()
 
@@ -752,6 +816,13 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private fun applyVlcLayoutAndBaseTransform(
         width: Int, height: Int, visibleWidth: Int, visibleHeight: Int, sarNum: Int, sarDen: Int
     ) {
+        lastVlcWidth = width
+        lastVlcHeight = height
+        lastVlcVisibleWidth = visibleWidth
+        lastVlcVisibleHeight = visibleHeight
+        lastVlcSarNum = sarNum
+        lastVlcSarDen = sarDen
+
         val tv = textureView ?: return
         val cW = binding.videoContainer.width
         val cH = binding.videoContainer.height
@@ -775,13 +846,21 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
         val vAspect = videoW / videoH
         val cAspect = cW.toFloat() / cH.toFloat()
-        val (finalW, finalH) = if (isLandscape()) {
-            if (cAspect > vAspect) cW to (cW / vAspect).toInt() else (cH * vAspect).toInt() to cH
+        // Fit Center di portrait maupun landscape agar video selalu simetris tepat di tengah layar
+        val (finalW, finalH) = if (cAspect > vAspect) {
+            (cH * vAspect).toInt() to cH
         } else {
-            if (cAspect > vAspect) (cH * vAspect).toInt() to cH else cW to (cW / vAspect).toInt()
+            cW to (cW / vAspect).toInt()
         }
 
-        tv.layoutParams = tv.layoutParams.apply { this.width = finalW; this.height = finalH }
+        tv.layoutParams = FrameLayout.LayoutParams(finalW, finalH).apply {
+            gravity = Gravity.CENTER
+        }
+        runCatching {
+            mediaPlayer?.vlcVout?.setWindowSize(finalW, finalH)
+            mediaPlayer?.aspectRatio = null
+            mediaPlayer?.scale = 0f
+        }
         // Sejajarkan posisi & ukuran font tvOverlayInfo + tvOverlayClock dengan frame video (mentok kiri/kanan bawah video)
         val videoLeftOffset = ((cW - finalW) / 2f).coerceAtLeast(0f)
         val videoBottomOffset = ((cH - finalH) / 2f).coerceAtLeast(0f)
@@ -800,10 +879,11 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         }
 
         baseScaleVlc = 1f
-        baseTxVlc = (cW - finalW) / 2f; baseTyVlc = (cH - finalH) / 2f
+        baseTxVlc = 0f
+        baseTyVlc = 0f
         panTxVlc = 0f; panTyVlc = 0f
         if (currentScale <= 1.01f) {
-            focusX = cW / 2f; focusY = cH / 2f
+            focusX = finalW / 2f; focusY = finalH / 2f
         }
         applyZoomAndPan()
     }
@@ -813,6 +893,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         val vlc = libVlc
         mediaPlayer = null
         libVlc = null
+        lastVlcWidth = 0
+        lastVlcHeight = 0
 
         player?.setEventListener(null)
         runCatching { player?.vlcVout?.detachViews() }
@@ -1097,6 +1179,12 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private fun toggleSystemUI() {
         val window = requireActivity().window
         if (isLandscape()) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
             androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).let {
                 it.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
@@ -1104,6 +1192,12 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                     androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, true)
             androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
                 .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())

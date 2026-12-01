@@ -203,7 +203,7 @@
             android:textColor="@android:color/white"
             android:textSize="13sp"
             android:textStyle="normal"
-            android:visibility="visible" />
+            android:visibility="gone" />
 
     </FrameLayout>
 

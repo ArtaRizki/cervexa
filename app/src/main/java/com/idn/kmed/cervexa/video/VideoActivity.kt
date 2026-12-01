@@ -17,11 +17,12 @@ class VideoActivity : AppCompatActivity() {
 
         DeviceTypeDetector.logDeviceInfo(this)
         val isTvDevice = DeviceTypeDetector.isTvDevice(this)
-        val useLibVlcEngine = DeviceTypeDetector.shouldUseLibVlcEngine(this)
+        val effectiveEngine = DeviceTypeDetector.getEffectiveStreamEngine(this)
+        val useLibVlcEngine = effectiveEngine == DeviceTypeDetector.ENGINE_LIBVLC
 
         Log.d(
             TAG,
-            "Device Type: ${if (isTvDevice) "TV/STB" else "Smartphone/Tablet"}, useLibVlcEngine=$useLibVlcEngine"
+            "Device Type: ${if (isTvDevice) "TV/STB" else "Smartphone/Tablet"}, effectiveEngine=$effectiveEngine"
         )
 
         // ── Ambil semua extra dari Intent ──────────────────────────────────

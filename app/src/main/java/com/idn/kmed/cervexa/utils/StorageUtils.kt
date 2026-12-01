@@ -28,7 +28,7 @@ object StorageUtils {
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
         )
-        return prefs.getBoolean(KEY_SHOW_APP_TIMESTAMP, true)
+        return prefs.getBoolean(KEY_SHOW_APP_TIMESTAMP, false)
     }
 
     fun setAppTimestampEnabled(context: Context, enabled: Boolean) {
@@ -45,7 +45,7 @@ object StorageUtils {
         return fmt.format(Date(millis))
     }
 
-    /** Menggambar baris watermark RS/NRM (kiri-bawah) dan timestamp aplikasi opsional (kanan-bawah). */
+    /** Menggambar baris watermark RS/NRM (kiri-bawah) dan timestamp aplikasi opsional (kanan-bawah) transparan. */
     fun drawOverlayWatermarkRow(
         canvas: Canvas,
         frameWidth: Int,

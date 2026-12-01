@@ -194,7 +194,7 @@
         android:textColor="@android:color/white"
         android:textSize="16sp"
         android:textStyle="normal"
-        android:visibility="visible"
+        android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="@id/videoContainer"
         app:layout_constraintEnd_toEndOf="@id/videoContainer" />
 

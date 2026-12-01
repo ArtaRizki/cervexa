@@ -654,18 +654,14 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
         runCatching {
             val useHwDecoder = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
-            val isStandingTablet = DeviceTypeDetector.isStandingTabletOrLargeScreen(requireContext())
-            // Standing tablet: cache 30ms (~1 frame) hindari underrun-reset live555 + SW avcodec low-delay
-            // Smart TV/STB murni: pertahankan konfigurasi 0ms + HW decoder yang sudah terbukti lancar
-            val cacheMs = if (isStandingTablet) 30 else 0
             val options = arrayListOf(
                 "--rtsp-tcp",
-                "--network-caching=$cacheMs",
-                "--live-caching=$cacheMs",
+                "--network-caching=0",
+                "--live-caching=0",
                 "--file-caching=0",
                 "--clock-jitter=0",
                 "--clock-synchro=0",
-                "--rtsp-frame-buffer-size=200000",
+                "--rtsp-frame-buffer-size=100000",
                 "--no-audio",
                 "--no-stats",
                 "--drop-late-frames",
@@ -674,15 +670,11 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                 "--avcodec-fast"
             )
             if (!useHwDecoder) {
-                // Nonaktifkan HW MediaCodec untuk hindari antrean DPB 8-16 frame MediaTek Android 14,
-                // dan pakai 1 thread agar FFmpeg tidak menambah latency frame-level multithreading.
+                // Jika user mematikan HW decoder manual, pakai multi-thread auto (0) agar sanggup 30fps tanpa drift
                 options.add("--avcodec-hw=none")
-                options.add("--avcodec-threads=1")
+                options.add("--avcodec-threads=0")
             }
-            Log.i(
-                TAG,
-                "Starting LibVLC stream (useHwDecoder=$useHwDecoder, standingTablet=$isStandingTablet, cacheMs=$cacheMs)"
-            )
+            Log.i(TAG, "Starting LibVLC stream (useHwDecoder=$useHwDecoder)")
             libVlc = LibVLC(requireContext(), options)
             mediaPlayer = MediaPlayer(libVlc)
 
@@ -705,15 +697,15 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             val media = Media(libVlc, Uri.parse(finalUrl))
             media.setHWDecoderEnabled(useHwDecoder, false)
             media.addOption(":rtsp-tcp")
-            media.addOption(":network-caching=$cacheMs")
-            media.addOption(":live-caching=$cacheMs")
+            media.addOption(":network-caching=0")
+            media.addOption(":live-caching=0")
             media.addOption(":clock-jitter=0")
             media.addOption(":clock-synchro=0")
-            media.addOption(":rtsp-frame-buffer-size=200000")
+            media.addOption(":rtsp-frame-buffer-size=100000")
             media.addOption(":no-audio")
             if (!useHwDecoder) {
                 media.addOption(":avcodec-hw=none")
-                media.addOption(":avcodec-threads=1")
+                media.addOption(":avcodec-threads=0")
             }
             mediaPlayer?.media = media
             media.release()
@@ -1490,10 +1482,11 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             cm.postConcat(hueMatrix)
         }
 
+        val contrastOffset = (1f - contrast) * 128f + brightnessOffset
         val brightnessAndContrast = ColorMatrix(floatArrayOf(
-            contrast * redBoost, 0f, 0f, 0f, brightnessOffset,
-            0f, contrast * greenBoost, 0f, 0f, brightnessOffset,
-            0f, 0f, contrast * blueBoost, 0f, brightnessOffset,
+            contrast * redBoost, 0f, 0f, 0f, contrastOffset,
+            0f, contrast * greenBoost, 0f, 0f, contrastOffset,
+            0f, 0f, contrast * blueBoost, 0f, contrastOffset,
             0f, 0f, 0f, 1f, 0f
         ))
         cm.postConcat(brightnessAndContrast)
@@ -1504,7 +1497,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
     private fun loadSavedColorCalibration(ctx: android.content.Context) {
         val calPrefs = ctx.getSharedPreferences("cervexa_color_calibration", android.content.Context.MODE_PRIVATE)
-        isUserColorCustomized = calPrefs.getBoolean("user_customized_v2", false)
+        isUserColorCustomized = calPrefs.getBoolean("user_customized_v3", false)
         if (isUserColorCustomized) {
             currentBrightness = calPrefs.getFloat("brightness", 0f)
             currentContrast = calPrefs.getFloat("contrast", 1.00f)
@@ -1513,13 +1506,23 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             currentGreen = calPrefs.getFloat("green", 1.00f)
             currentBlue = calPrefs.getFloat("blue", 1.00f)
             currentHue = calPrefs.getFloat("hue", 0f)
-        } else {
+        } else if (DeviceTypeDetector.isTvDevice(ctx)) {
+            // Smart TV murni: pertahankan netral yang sudah sesuai di TV
             currentBrightness = 0f
             currentContrast = 1.00f
             currentSaturation = 1.00f
             currentRed = 1.00f
             currentGreen = 1.00f
             currentBlue = 1.00f
+            currentHue = 0f
+        } else {
+            // Standing Tablet / layar lebar IPS: redam merah pekat bawaan MS2 agar jadi pink lembut & terang
+            currentBrightness = SOFT_DEFAULT_BRIGHTNESS
+            currentContrast = SOFT_DEFAULT_CONTRAST
+            currentSaturation = SOFT_DEFAULT_SATURATION
+            currentRed = SOFT_DEFAULT_RED
+            currentGreen = SOFT_DEFAULT_GREEN
+            currentBlue = SOFT_DEFAULT_BLUE
             currentHue = 0f
         }
     }
@@ -1548,7 +1551,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             tv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
         }
         context?.getSharedPreferences("cervexa_color_calibration", android.content.Context.MODE_PRIVATE)?.edit()?.apply {
-            putBoolean("user_customized_v2", isUserColorCustomized && !neutral)
+            putBoolean("user_customized_v3", isUserColorCustomized)
             putFloat("brightness", brightnessOffset)
             putFloat("contrast", contrast)
             putFloat("saturation", saturation)
@@ -1686,7 +1689,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
         val btnResetCalibration = binding.root.findViewById<android.widget.Button>(R.id.btnResetCalibration)
         btnResetCalibration?.setOnClickListener {
-            isUserColorCustomized = false
+            isUserColorCustomized = true
             currentBrightness = 0f
             currentContrast = 1.00f
             currentSaturation = 1.00f
@@ -1759,5 +1762,13 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         // Batas aman agar tidak terlalu kecil / terlalu besar
         private const val TEXT_MIN_PX = 18f
         private const val TEXT_MAX_PX = 48f
+
+        // Default lembut untuk meredam merah pekat MS2 di layar lebar/IPS standing tablet
+        private const val SOFT_DEFAULT_BRIGHTNESS = 14f
+        private const val SOFT_DEFAULT_CONTRAST = 1.00f
+        private const val SOFT_DEFAULT_SATURATION = 0.68f
+        private const val SOFT_DEFAULT_RED = 0.94f
+        private const val SOFT_DEFAULT_GREEN = 1.00f
+        private const val SOFT_DEFAULT_BLUE = 1.00f
     }
 }

@@ -49,6 +49,11 @@ import com.idn.kmed.cervexa.utils.PrintHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONObject
+import com.alexvas.rtsp.codec.VideoDecodeThread
+import com.alexvas.rtsp.codec.VideoDecoderSurfaceThread
+import com.alexvas.rtsp.widget.RtspProcessor
+import com.alexvas.rtsp.widget.RtspStatusListener
+import com.limelight.binding.video.MediaCodecHelper
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import java.io.File
@@ -71,8 +76,11 @@ class VideoFragmentMobile : Fragment() {
  
 
 
-    // ==== IjkMediaPlayer (menggantikan LibVLC) ====
+    // ==== IjkMediaPlayer & RTSP Direct (Ultra Low-Latency MediaCodec) ====
     private var ijkPlayer: IjkMediaPlayer? = null
+    private var rtspProcessor: RtspProcessor? = null
+    private var useRtspDirectEngine: Boolean = false
+    private var rtspDirectFailCount: Int = 0
     private var videoSurface: android.view.Surface? = null
     private var textureView: android.view.TextureView? = null
     private var ivVideoImageResolution = Pair(0, 0)
@@ -224,6 +232,10 @@ class VideoFragmentMobile : Fragment() {
         }
         loadSavedColorCalibration(requireContext())
         showAppTimestamp = StorageUtils.isAppTimestampEnabled(requireContext())
+        useRtspDirectEngine = DeviceTypeDetector.shouldUseRtspDirectEngine(requireContext())
+        if (useRtspDirectEngine) {
+            runCatching { MediaCodecHelper.initialize(requireContext().applicationContext, "") }
+        }
     }
 
     override fun onDestroyView() {
@@ -250,7 +262,7 @@ class VideoFragmentMobile : Fragment() {
         toggleSystemUI()
         liveViewModel.loadParams(requireContext())
 
-        if (ijkPlayer?.isPlaying != true) startVlcStream()
+        if (!isStreamRunning()) startVlcStream()
         startOverlayClock()
     }
 
@@ -384,7 +396,7 @@ class VideoFragmentMobile : Fragment() {
 
     private fun setupButtons() {
         binding.bnStartStopImage?.setOnClickListener {
-            if (ijkPlayer?.isPlaying == true) stopVlcStream()
+            if (isStreamRunning()) stopVlcStream()
             else startVlcStream()
         }
         binding.btnEnterLandscape?.setOnClickListener {
@@ -486,8 +498,11 @@ class VideoFragmentMobile : Fragment() {
         }
     }
 
+    private fun isStreamRunning(): Boolean =
+        ijkPlayer?.isPlaying == true || rtspProcessor?.isStarted() == true
+
     private fun startVlcStream() {
-        if (ijkPlayer != null) return
+        if (ijkPlayer != null || rtspProcessor != null) return
         ensureCameraNetworkBound()
         val rtspUrl = liveViewModel.rtspRequest.value
         if (rtspUrl.isNullOrBlank()) {
@@ -498,6 +513,11 @@ class VideoFragmentMobile : Fragment() {
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = true
         binding.pbLoadingImage.visibility = View.VISIBLE
         binding.vShutterImage.visibility = View.VISIBLE
+
+        if (useRtspDirectEngine) {
+            startRtspDirectStream(tv, rtspUrl)
+            return
+        }
 
         runCatching {
             val user = liveViewModel.rtspUsername.value.orEmpty()
@@ -521,25 +541,25 @@ class VideoFragmentMobile : Fragment() {
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 100000L)
 
                 // ── PLAYER (IjkPlayer internal) ──
-                // PENTING: max_cached_duration=0 di IJK = UNLIMITED! 100ms = batas maks ~3 frame agar anti-drift
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", 100L)
+                // max_cached_duration=50ms dengan infbuf=1 agar read_thread terus menguras TCP & buang paket usang
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", 50L)
                 // 512 KB cukup menampung Keyframe H.264 utuh (30-150 KB) tanpa memotong paket
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_buffer_size", 524288L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 0L)    // MATIKAN pre-buffering
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "infbuf", 1L)              // Jangan blok render
-                // Framedrop wajar agar anti-drift tanpa merusak referensi frame H.264
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1L)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "infbuf", 1L)              // Drain TCP aktif + trim via max_cached_duration
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 5L)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "fast", 1L)
                 // Matikan audio sepenuhnya (tidak ada audio di mikroskop)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "an", 1L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 1L)
 
                 // ── CODEC (decoder) ──
-                // Mengikuti switch Pengaturan (default false di standing tablet agar bebas DPB delay MediaTek)
+                // Default HW decoder aktif di semua perangkat agar sanggup 30fps realtime tanpa penumpukan delay
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", if (useHw) 1L else 0L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
                 if (!useHw) {
-                    setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", "1")
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", "0")
                     setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "flags", "low_delay")
                 }
                 // Jangan skip deblocking/reference frame agar gambar jernih dan bebas korup
@@ -612,6 +632,148 @@ class VideoFragmentMobile : Fragment() {
         }
     }
 
+    /**
+     * Engine RTSP Direct (Ultra Low-Latency TCP Interleaved -> MediaCodec langsung tanpa preroll/clock buffer).
+     * Menyetel KEY_LOW_LATENCY + vdec-lowlatency (MediaTek) + SPS num_reorder_frames=0 agar delay <0.3 detik.
+     * Jika gagal 3x berturut-turut pada kamera non-standar, otomatis fallback ke IjkPlayer (TCP).
+     */
+    private fun startRtspDirectStream(tv: android.view.TextureView, rtspUrl: String) {
+        val st = tv.surfaceTexture ?: run {
+            Log.w(TAG, "[RTSP-Direct] SurfaceTexture belum tersedia, menunggu...")
+            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                    tv.surfaceTextureListener = null
+                    if (isAdded) {
+                        tv.postDelayed({
+                            if (isAdded) startVlcStream()
+                        }, 100)
+                    }
+                }
+                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
+                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+            }
+            return
+        }
+
+        runCatching {
+            val user = liveViewModel.rtspUsername.value.orEmpty()
+            val pass = liveViewModel.rtspPassword.value.orEmpty()
+            val useHw = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
+            val surface = android.view.Surface(st)
+            videoSurface?.release()
+            videoSurface = surface
+
+            Log.i(TAG, "[RTSP-Direct] Starting direct MediaCodec stream (useHw=$useHw, url=$rtspUrl)")
+
+            val processor = RtspProcessor { videoMimeType, videoRotation, videoFrameQueue, videoDecoderListener, videoDecoderType ->
+                VideoDecoderSurfaceThread(
+                    surface = surface,
+                    mimeType = videoMimeType,
+                    width = 1920,
+                    height = 1080,
+                    rotation = videoRotation,
+                    videoFrameQueue = videoFrameQueue,
+                    videoDecoderListener = videoDecoderListener,
+                    videoDecoderType = videoDecoderType
+                )
+            }.apply {
+                videoDecoderType = if (useHw) {
+                    VideoDecodeThread.DecoderType.HARDWARE
+                } else {
+                    VideoDecodeThread.DecoderType.SOFTWARE
+                }
+                experimentalUpdateSpsFrameWithLowLatencyParams = true
+                statusListener = object : RtspStatusListener {
+                    override fun onRtspStatusConnecting() {
+                        activity?.runOnUiThread {
+                            if (!isAdded) return@runOnUiThread
+                            binding.tvStatusImage?.text = "Menghubungkan (Ultra Low-Latency)..."
+                        }
+                    }
+
+                    override fun onRtspStatusConnected() {
+                        rtspDirectFailCount = 0
+                        Log.i(TAG, "[RTSP-Direct] Connected to RTSP stream")
+                    }
+
+                    override fun onRtspFirstFrameRendered() {
+                        rtspDirectFailCount = 0
+                        activity?.runOnUiThread {
+                            if (!isAdded) return@runOnUiThread
+                            binding.pbLoadingImage.visibility = View.GONE
+                            binding.vShutterImage.animate().alpha(0f).setDuration(180).withEndAction {
+                                if (isAdded) {
+                                    binding.vShutterImage.visibility = View.GONE
+                                    binding.vShutterImage.alpha = 1f
+                                }
+                            }.start()
+                            binding.tvStatusImage?.text = "Connected (RTSP Direct)"
+                            setKeepScreenOn(true)
+                        }
+                    }
+
+                    override fun onRtspFrameSizeChanged(width: Int, height: Int) {
+                        if (width > 0 && height > 0) {
+                            ivVideoImageResolution = Pair(width, height)
+                            tv.post { if (isAdded) applyIjkLayout(width, height) }
+                        }
+                    }
+
+                    override fun onRtspStatusDisconnected() {
+                        activity?.runOnUiThread {
+                            if (!isAdded || rtspProcessor == null) return@runOnUiThread
+                            binding.tvStatusImage?.text = "Terputus — Menghubungkan ulang..."
+                            binding.vShutterImage.apply { alpha = 1f; visibility = View.VISIBLE }
+                            setKeepScreenOn(false)
+                            scheduleStreamRetry()
+                        }
+                    }
+
+                    override fun onRtspStatusFailedUnauthorized() {
+                        onRtspStatusFailed("Unauthorized")
+                    }
+
+                    override fun onRtspStatusFailed(message: String?) {
+                        Log.w(TAG, "[RTSP-Direct] Stream failed: $message (failCount=${rtspDirectFailCount + 1})")
+                        activity?.runOnUiThread {
+                            if (!isAdded || rtspProcessor == null) return@runOnUiThread
+                            rtspDirectFailCount++
+                            if (rtspDirectFailCount >= 3) {
+                                Log.w(TAG, "[RTSP-Direct] 3x gagal, fallback otomatis ke IjkPlayer (TCP)")
+                                useRtspDirectEngine = false
+                                binding.tvStatusImage?.text = "Beralih ke IjkPlayer..."
+                            } else {
+                                binding.tvStatusImage?.text = "Menghubungkan ulang..."
+                            }
+                            binding.pbLoadingImage.visibility = View.GONE
+                            scheduleStreamRetry()
+                        }
+                    }
+                }
+            }
+
+            processor.init(
+                Uri.parse(rtspUrl),
+                user.ifBlank { null },
+                pass.ifBlank { null },
+                "Cervexa/1.0"
+            )
+            rtspProcessor = processor
+            liveStreamStartMs = android.os.SystemClock.elapsedRealtime()
+            processor.start(requestVideo = true, requestAudio = false, requestApplication = false)
+            startLiveFrameGrabber()
+        }.onFailure {
+            Log.e(TAG, "[RTSP-Direct] Start error", it)
+            rtspDirectFailCount++
+            if (rtspDirectFailCount >= 3) {
+                useRtspDirectEngine = false
+            }
+            binding.pbLoadingImage.visibility = View.GONE
+            scheduleStreamRetry()
+        }
+    }
+
     private var retryStreamJob: Job? = null
 
     private fun scheduleStreamRetry() {
@@ -621,12 +783,15 @@ class VideoFragmentMobile : Fragment() {
             delay(1500L)
             if (!isAdded || !isResumed || record.get()) return@launch
             // Tunggu player lama benar-benar selesai stop & release sebelum membuka Surface/RTSP baru
-            val (oldPlayer, oldSurface) = detachPlayerForRelease()
+            val (oldPlayer, oldRtsp, oldSurface) = detachPlayerForRelease()
             withContext(Dispatchers.IO) {
                 runCatching {
+                    oldRtsp?.stop()
+                    oldRtsp?.stopDecoders()
                     oldPlayer?.setSurface(null)
                     oldPlayer?.stop()
                     oldPlayer?.release()
+                    if (oldRtsp != null) Thread.sleep(100L)
                     oldSurface?.release()
                 }
             }
@@ -637,27 +802,33 @@ class VideoFragmentMobile : Fragment() {
         }
     }
 
-    private fun detachPlayerForRelease(): Pair<IjkMediaPlayer?, android.view.Surface?> {
+    private fun detachPlayerForRelease(): Triple<IjkMediaPlayer?, RtspProcessor?, android.view.Surface?> {
         liveResyncJob?.cancel()
         liveFrameJob?.cancel()
         val oldPlayer = ijkPlayer
+        val oldRtsp = rtspProcessor
         val oldSurface = videoSurface
         ijkPlayer = null
+        rtspProcessor = null
+        oldRtsp?.statusListener = null
         videoSurface = null
         setKeepScreenOn(false)
         baseScaleVlc = 1f; baseTxVlc = 0f; baseTyVlc = 0f
         panTxVlc = 0f; panTyVlc = 0f; currentScale = 1f
-        return Pair(oldPlayer, oldSurface)
+        return Triple(oldPlayer, oldRtsp, oldSurface)
     }
 
     private fun releasePlayerOnly() {
-        val (oldPlayer, oldSurface) = detachPlayerForRelease()
+        val (oldPlayer, oldRtsp, oldSurface) = detachPlayerForRelease()
         // Hancurkan player lama di background thread agar UI tidak macet (ANR/Freeze)
         Thread {
             runCatching {
+                oldRtsp?.stop()
+                oldRtsp?.stopDecoders()
                 oldPlayer?.setSurface(null)
                 oldPlayer?.stop()
                 oldPlayer?.release()
+                if (oldRtsp != null) Thread.sleep(100L)
                 oldSurface?.release()
             }
         }.start()
@@ -703,12 +874,31 @@ class VideoFragmentMobile : Fragment() {
     }
 
     /**
-     * Anti-drift watchdog dimatikan sementara karena menyebabkan preview freeze 
-     * setelah reconnect pada beberapa STB.
+     * Anti-drift halus berbasis playback speed (tanpa reconnect / tanpa layar kedip):
+     * Jika antrean buffer video TCP menumpuk (>120ms / >300ms), percepat playback sementara
+     * hingga kembali ke live edge, lalu kembalikan ke 1.0x.
      */
     private fun startLiveResyncWatchdog() {
         liveResyncJob?.cancel()
-        // Watchdog dinonaktifkan sementara
+        liveResyncJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
+            var currentSpeed = 1.0f
+            while (isActive) {
+                delay(1500L)
+                val player = ijkPlayer ?: continue
+                if (!isAdded || !player.isPlaying) continue
+                val cachedMs = runCatching { player.videoCachedDuration }.getOrDefault(0L)
+                val targetSpeed = when {
+                    cachedMs > 300L -> 1.25f
+                    cachedMs > 120L -> 1.10f
+                    else -> 1.0f
+                }
+                if (targetSpeed != currentSpeed) {
+                    currentSpeed = targetSpeed
+                    runCatching { player.setSpeed(targetSpeed) }
+                    Log.d(TAG, "[Anti-Drift] cached=${cachedMs}ms -> speed=${targetSpeed}x")
+                }
+            }
+        }
     }
 
     /**
@@ -1447,10 +1637,11 @@ class VideoFragmentMobile : Fragment() {
             cm.postConcat(hueMatrix)
         }
 
+        val contrastOffset = (1f - contrast) * 128f + brightnessOffset
         val brightnessAndContrast = ColorMatrix(floatArrayOf(
-            contrast * redBoost, 0f, 0f, 0f, brightnessOffset,
-            0f, contrast * greenBoost, 0f, 0f, brightnessOffset,
-            0f, 0f, contrast * blueBoost, 0f, brightnessOffset,
+            contrast * redBoost, 0f, 0f, 0f, contrastOffset,
+            0f, contrast * greenBoost, 0f, 0f, contrastOffset,
+            0f, 0f, contrast * blueBoost, 0f, contrastOffset,
             0f, 0f, 0f, 1f, 0f
         ))
         cm.postConcat(brightnessAndContrast)
@@ -1461,7 +1652,7 @@ class VideoFragmentMobile : Fragment() {
 
     private fun loadSavedColorCalibration(ctx: Context) {
         val calPrefs = ctx.getSharedPreferences("cervexa_color_calibration", Context.MODE_PRIVATE)
-        isUserColorCustomized = calPrefs.getBoolean("user_customized_v2", false)
+        isUserColorCustomized = calPrefs.getBoolean("user_customized_v3", false)
         if (isUserColorCustomized) {
             currentBrightness = calPrefs.getFloat("brightness", 0f)
             currentContrast = calPrefs.getFloat("contrast", 1.00f)
@@ -1471,12 +1662,13 @@ class VideoFragmentMobile : Fragment() {
             currentBlue = calPrefs.getFloat("blue", 1.00f)
             currentHue = calPrefs.getFloat("hue", 0f)
         } else {
-            currentBrightness = 0f
-            currentContrast = 1.00f
-            currentSaturation = 1.00f
-            currentRed = 1.00f
-            currentGreen = 1.00f
-            currentBlue = 1.00f
+            // Redam merah pekat bawaan kamera MS2 pada layar IPS/AMOLED menjadi pink lembut & terang
+            currentBrightness = SOFT_DEFAULT_BRIGHTNESS
+            currentContrast = SOFT_DEFAULT_CONTRAST
+            currentSaturation = SOFT_DEFAULT_SATURATION
+            currentRed = SOFT_DEFAULT_RED
+            currentGreen = SOFT_DEFAULT_GREEN
+            currentBlue = SOFT_DEFAULT_BLUE
             currentHue = 0f
         }
     }
@@ -1505,7 +1697,7 @@ class VideoFragmentMobile : Fragment() {
             tv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
         }
         context?.getSharedPreferences("cervexa_color_calibration", Context.MODE_PRIVATE)?.edit()?.apply {
-            putBoolean("user_customized_v2", isUserColorCustomized && !neutral)
+            putBoolean("user_customized_v3", isUserColorCustomized)
             putFloat("brightness", brightnessOffset)
             putFloat("contrast", contrast)
             putFloat("saturation", saturation)
@@ -1643,7 +1835,7 @@ class VideoFragmentMobile : Fragment() {
 
         val btnResetCalibration = binding.root.findViewById<android.widget.Button>(R.id.btnResetCalibration)
         btnResetCalibration?.setOnClickListener {
-            isUserColorCustomized = false
+            isUserColorCustomized = true
             currentBrightness = 0f
             currentContrast = 1.00f
             currentSaturation = 1.00f
@@ -1713,5 +1905,13 @@ class VideoFragmentMobile : Fragment() {
         private const val PADDING_SCALE = 0.016f
         private const val PADDING_MIN_PX = 8f
         private const val PADDING_MAX_PX = 20f
+
+        // Default lembut untuk meredam merah pekat MS2 di layar lebar/IPS
+        private const val SOFT_DEFAULT_BRIGHTNESS = 14f
+        private const val SOFT_DEFAULT_CONTRAST = 1.00f
+        private const val SOFT_DEFAULT_SATURATION = 0.68f
+        private const val SOFT_DEFAULT_RED = 0.94f
+        private const val SOFT_DEFAULT_GREEN = 1.00f
+        private const val SOFT_DEFAULT_BLUE = 1.00f
     }
 }               

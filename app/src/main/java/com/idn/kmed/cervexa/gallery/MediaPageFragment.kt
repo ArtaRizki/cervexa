@@ -61,7 +61,7 @@ class MediaPageFragment : Fragment() {
 
     companion object {
         private const val TAG = "MediaPageFragment"
-        private const val AI_DETECTOR_ENABLED = false // Sementara dinonaktifkan
+        private const val AI_DETECTOR_ENABLED = true
         private const val AI_TIMEOUT_MS = 30000L // 30 detik agar aman di perangkat Smart TV / TV Box
         private const val VIDEO_AI_INTERVAL_MS = 100L // ~10 FPS untuk real-time video AI overlay 500ms
 

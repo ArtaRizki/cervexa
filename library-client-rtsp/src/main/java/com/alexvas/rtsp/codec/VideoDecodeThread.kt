@@ -161,11 +161,14 @@ abstract class VideoDecodeThread (
         else
             Log.i(TAG, "Configuring surface ${safeWidthHeight.first}x${safeWidthHeight.second} w/ '$mimeType'")
         format.setInteger(MediaFormat.KEY_ROTATION, rotation)
-//        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-//            // format.setFeatureEnabled(android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency, true)
-//            // Request low-latency for the decoder. Not all of the decoders support that.
-//            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-//        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val caps = decoder.codecInfo.getCapabilitiesForType(mimeType)
+                if (caps.isFeatureSupported(android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
+                    format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+            }
+        }
 
         val succeeded = MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder.codecInfo, 1)
         Log.i(TAG, "Low-latency: $succeeded")

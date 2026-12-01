@@ -257,6 +257,10 @@ class RtspProcessor(
                 }
             }
 
+            // Jika antrean frame sempat menumpuk saat jitter Wi-Fi, lompat langsung ke keyframe terbaru (live edge)
+            if (isKeyframe && videoFrameQueue.size > 2) {
+                videoFrameQueue.clear()
+            }
             videoFrameQueue.push(videoFrame)
             dataListener?.onRtspDataVideoNalUnitReceived(
                 videoFrame.data,

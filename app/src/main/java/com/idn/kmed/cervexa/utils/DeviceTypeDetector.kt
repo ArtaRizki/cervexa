@@ -20,6 +20,7 @@ object DeviceTypeDetector {
 
     const val KEY_STREAM_ENGINE = "stream_engine_mode"
     const val ENGINE_AUTO = "auto"
+    const val ENGINE_RTSP_DIRECT = "rtsp_direct"
     const val ENGINE_LIBVLC = "libvlc"
     const val ENGINE_IJK = "ijk"
 
@@ -247,19 +248,40 @@ object DeviceTypeDetector {
     }
 
     /**
-     * Menentukan apakah live stream harus memakai engine LibVLC (VideoFragmentTv)
-     * berdasarkan pilihan di Pengaturan (atau deteksi otomatis jika mode = ENGINE_AUTO).
+     * Mengembalikan engine streaming aktif berdasarkan pilihan Pengaturan (atau otomatis).
+     * - Smart TV / STB: LibVLC
+     * - Standing Tablet / Layar Besar (mis. Amdox MV4 Android 14): RTSP Direct (Ultra Low-Latency)
+     * - Smartphone: IjkPlayer (TCP)
      */
-    fun shouldUseLibVlcEngine(context: Context): Boolean {
+    fun getEffectiveStreamEngine(context: Context): String {
         val prefs = context.getSharedPreferences(
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
-            ENGINE_LIBVLC -> true
-            ENGINE_IJK -> false
-            else -> isTvDevice(context) || isStandingTabletOrLargeScreen(context)
+            ENGINE_RTSP_DIRECT -> ENGINE_RTSP_DIRECT
+            ENGINE_LIBVLC -> ENGINE_LIBVLC
+            ENGINE_IJK -> ENGINE_IJK
+            else -> when {
+                isTvDevice(context) -> ENGINE_LIBVLC
+                isStandingTabletOrLargeScreen(context) -> ENGINE_RTSP_DIRECT
+                else -> ENGINE_IJK
+            }
         }
+    }
+
+    /**
+     * Menentukan apakah live stream harus memakai engine LibVLC (VideoFragmentTv).
+     */
+    fun shouldUseLibVlcEngine(context: Context): Boolean {
+        return getEffectiveStreamEngine(context) == ENGINE_LIBVLC
+    }
+
+    /**
+     * Menentukan apakah live stream harus memakai engine RTSP Direct (MediaCodec Ultra Low-Latency).
+     */
+    fun shouldUseRtspDirectEngine(context: Context): Boolean {
+        return getEffectiveStreamEngine(context) == ENGINE_RTSP_DIRECT
     }
 
     fun getStreamEngineSummary(context: Context): String {
@@ -268,21 +290,21 @@ object DeviceTypeDetector {
             Context.MODE_PRIVATE
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
-            ENGINE_LIBVLC -> "LibVLC (Smart TV & Stand TV)"
-            ENGINE_IJK -> "IjkPlayer (Smartphone)"
-            else -> {
-                val autoLibVlc = isTvDevice(context) || isStandingTabletOrLargeScreen(context)
-                if (autoLibVlc) "Otomatis (Aktif: LibVLC — TV / Stand TV)"
-                else "Otomatis (Aktif: IjkPlayer — Smartphone)"
+            ENGINE_RTSP_DIRECT -> "RTSP Direct (Ultra Low-Latency)"
+            ENGINE_LIBVLC -> "LibVLC (Smart TV & STB)"
+            ENGINE_IJK -> "IjkPlayer (Low-Latency TCP)"
+            else -> when (getEffectiveStreamEngine(context)) {
+                ENGINE_RTSP_DIRECT -> "Otomatis (Aktif: RTSP Direct — Ultra Low-Latency)"
+                ENGINE_LIBVLC -> "Otomatis (Aktif: LibVLC — Smart TV / STB)"
+                else -> "Otomatis (Aktif: IjkPlayer — Low-Latency TCP)"
             }
         }
     }
 
     /**
      * Menentukan apakah Hardware Decoder aktif.
-     * - Smart TV / STB & Smartphone: default true (efisien untuk CPU).
-     * - Standing Tablet / Layar Besar (mis. Amdox MV4 Android 14 MT8786): default false
-     *   agar menggunakan software decoder low-delay (avcodec) tanpa antrean DPB MediaCodec.
+     * Default ON (true) di semua perangkat termasuk Standing Tablet agar decoder hardware
+     * selalu sanggup mengejar 30fps realtime tanpa penumpukan delay 5 detik/menit.
      * Pilihan manual user di Pengaturan selalu diprioritaskan.
      */
     fun isHwDecoderEnabled(context: Context): Boolean {
@@ -290,7 +312,6 @@ object DeviceTypeDetector {
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
         )
-        val defaultHw = !isStandingTabletOrLargeScreen(context)
-        return prefs.getBoolean("use_hw_decoder", defaultHw)
+        return prefs.getBoolean("use_hw_decoder", true)
     }
 }

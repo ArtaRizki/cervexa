@@ -1115,7 +1115,7 @@ class VideoFragmentMobile : Fragment() {
     // =====================================================================
 
     private fun onSnapshotClicked() {
-        if (ijkPlayer?.isPlaying != true) {
+        if (!isStreamRunning()) {
             Toast.makeText(requireContext(), "⚠️ Stream belum aktif", Toast.LENGTH_LONG)
                 .show(); return
         }

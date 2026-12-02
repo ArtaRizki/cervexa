@@ -21,6 +21,7 @@ object DeviceTypeDetector {
     const val KEY_STREAM_ENGINE = "stream_engine_mode"
     const val ENGINE_AUTO = "auto"
     const val ENGINE_RTSP_DIRECT = "rtsp_direct"
+    const val ENGINE_IJK_UDP = "ijk_udp"
     const val ENGINE_LIBVLC = "libvlc"
     const val ENGINE_IJK = "ijk"
 
@@ -250,8 +251,7 @@ object DeviceTypeDetector {
     /**
      * Mengembalikan engine streaming aktif berdasarkan pilihan Pengaturan (atau otomatis).
      * - Smart TV / STB: LibVLC
-     * - Standing Tablet / Layar Besar (mis. Amdox MV4 Android 14): RTSP Direct (Ultra Low-Latency)
-     * - Smartphone: IjkPlayer (TCP)
+     * - Standing Tablet / Layar Besar & Smartphone: IjkPlayer (Ultra Low-Latency UDP + 512KB buffer + WifiLock)
      */
     fun getEffectiveStreamEngine(context: Context): String {
         val prefs = context.getSharedPreferences(
@@ -260,13 +260,10 @@ object DeviceTypeDetector {
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
             ENGINE_RTSP_DIRECT -> ENGINE_RTSP_DIRECT
+            ENGINE_IJK_UDP -> ENGINE_IJK_UDP
             ENGINE_LIBVLC -> ENGINE_LIBVLC
             ENGINE_IJK -> ENGINE_IJK
-            else -> when {
-                isTvDevice(context) -> ENGINE_LIBVLC
-                isStandingTabletOrLargeScreen(context) -> ENGINE_RTSP_DIRECT
-                else -> ENGINE_IJK
-            }
+            else -> if (isTvDevice(context)) ENGINE_LIBVLC else ENGINE_IJK_UDP
         }
     }
 
@@ -284,19 +281,28 @@ object DeviceTypeDetector {
         return getEffectiveStreamEngine(context) == ENGINE_RTSP_DIRECT
     }
 
+    /**
+     * Menentukan apakah IjkPlayer menggunakan transport RTSP UDP (Ultra Low-Latency tanpa buffer TCP kamera).
+     */
+    fun shouldUseIjkUdpTransport(context: Context): Boolean {
+        return getEffectiveStreamEngine(context) == ENGINE_IJK_UDP
+    }
+
     fun getStreamEngineSummary(context: Context): String {
         val prefs = context.getSharedPreferences(
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
-            ENGINE_RTSP_DIRECT -> "RTSP Direct (Ultra Low-Latency)"
+            ENGINE_IJK_UDP -> "IjkPlayer (Ultra Low-Latency UDP)"
+            ENGINE_RTSP_DIRECT -> "RTSP Direct (Ultra Low-Latency TCP)"
             ENGINE_LIBVLC -> "LibVLC (Smart TV & STB)"
-            ENGINE_IJK -> "IjkPlayer (Low-Latency TCP)"
+            ENGINE_IJK -> "IjkPlayer (Stabil TCP)"
             else -> when (getEffectiveStreamEngine(context)) {
-                ENGINE_RTSP_DIRECT -> "Otomatis (Aktif: RTSP Direct — Ultra Low-Latency)"
+                ENGINE_IJK_UDP -> "Otomatis (Aktif: IjkPlayer — Ultra Low-Latency UDP)"
+                ENGINE_RTSP_DIRECT -> "Otomatis (Aktif: RTSP Direct — Ultra Low-Latency TCP)"
                 ENGINE_LIBVLC -> "Otomatis (Aktif: LibVLC — Smart TV / STB)"
-                else -> "Otomatis (Aktif: IjkPlayer — Low-Latency TCP)"
+                else -> "Otomatis (Aktif: IjkPlayer — Stabil TCP)"
             }
         }
     }

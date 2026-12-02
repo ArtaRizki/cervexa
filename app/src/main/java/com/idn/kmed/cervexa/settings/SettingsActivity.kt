@@ -155,15 +155,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun showStreamEnginePicker() {
         val options = arrayOf(
             "Otomatis (Rekomendasi)",
-            "RTSP Direct (Ultra Low-Latency)",
-            "LibVLC (Smart TV & STB)",
-            "IjkPlayer (Low-Latency TCP)"
+            "IjkPlayer (Ultra Low-Latency UDP)",
+            "RTSP Direct (Ultra Low-Latency TCP)",
+            "IjkPlayer (Stabil TCP)",
+            "LibVLC (Smart TV & STB)"
         )
         val values = arrayOf(
             DeviceTypeDetector.ENGINE_AUTO,
+            DeviceTypeDetector.ENGINE_IJK_UDP,
             DeviceTypeDetector.ENGINE_RTSP_DIRECT,
-            DeviceTypeDetector.ENGINE_LIBVLC,
-            DeviceTypeDetector.ENGINE_IJK
+            DeviceTypeDetector.ENGINE_IJK,
+            DeviceTypeDetector.ENGINE_LIBVLC
         )
         val current = prefs.getString(DeviceTypeDetector.KEY_STREAM_ENGINE, DeviceTypeDetector.ENGINE_AUTO)
             ?: DeviceTypeDetector.ENGINE_AUTO

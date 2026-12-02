@@ -85,6 +85,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private var snapshotsDir: File? = null
 
     private var clockJob: Job? = null
+    private var diagJob: Job? = null
+    private var tvStreamDiag: TextView? = null
     private var lastSnapshotMs: Long = 0L
 
     // ==== VLC Components ====
@@ -263,6 +265,9 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     override fun onDestroyView() {
         clockJob?.cancel()
         clockJob = null
+        diagJob?.cancel()
+        diagJob = null
+        tvStreamDiag = null
         stopPhoneCamera()
         stopVlcStream()
         val cm = requireContext().applicationContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -330,10 +335,13 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         if (usePhoneCamera) checkAndStartPhoneCamera()
         else if (mediaPlayer == null || mediaPlayer?.isPlaying == false) startVlcStream()
         startOverlayClock()
+        startStreamDiagUpdater()
     }
 
     override fun onPause() {
         super.onPause()
+        diagJob?.cancel()
+        diagJob = null
         updateStatusBarColor()
         liveViewModel.saveParams(requireContext())
         if (record.get()) stopVideoRecording()
@@ -1236,6 +1244,62 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         }
     }
 
+    private fun ensureStreamDiagView(): TextView {
+        tvStreamDiag?.let { return it }
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val padH = (6 * density).toInt()
+        val padV = (2 * density).toInt()
+        val marginTop = (6 * density).toInt()
+        val marginStart = ((if (isLandscape()) 96 else 6) * density).toInt()
+        return TextView(ctx).apply {
+            setTextColor(0xEEFFFFFF.toInt())
+            setBackgroundColor(0x88000000.toInt())
+            typeface = Typeface.MONOSPACE
+            textSize = 10f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(padH, padV, padH, padV)
+            elevation = 6f
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                setMargins(marginStart, marginTop, (6 * density).toInt(), 0)
+            }
+            binding.videoContainer.addView(this)
+            tvStreamDiag = this
+        }
+    }
+
+    private fun startStreamDiagUpdater() {
+        diagJob?.cancel()
+        if (!isAdded || view == null || DeviceTypeDetector.isTvDevice(requireContext())) return
+        val diagView = ensureStreamDiagView()
+        diagJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
+            while (isActive) {
+                if (diagView.visibility != View.VISIBLE) {
+                    delay(1000L)
+                    continue
+                }
+                val ctx = context ?: break
+                val res = if (ivVideoImageResolution.first > 0) {
+                    "${ivVideoImageResolution.first}x${ivVideoImageResolution.second}"
+                } else {
+                    "..."
+                }
+                val wifi = WifiMonitor.getWifiLinkDiagnostic(ctx)
+                val hwFlag = if (DeviceTypeDetector.isHwDecoderEnabled(ctx)) "HW" else "SW"
+                diagView.text = "LibVLC(TCP) | $hwFlag | $res | $wifi"
+                delay(1000L)
+            }
+        }
+    }
+
     private fun setKeepScreenOn(enable: Boolean) {
         activity?.apply {
             if (enable) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1711,6 +1775,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
         btnHideDebug?.setOnClickListener {
             svDebugPanel?.visibility = android.view.View.GONE
+            tvStreamDiag?.visibility = android.view.View.GONE
         }
 
         btnExportConfig?.setOnClickListener {
@@ -1735,8 +1800,10 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         btnToggleDebug?.setOnClickListener {
             if (svDebugPanel?.visibility == android.view.View.VISIBLE) {
                 svDebugPanel?.visibility = android.view.View.GONE
+                tvStreamDiag?.visibility = android.view.View.GONE
             } else {
                 svDebugPanel?.visibility = android.view.View.VISIBLE
+                tvStreamDiag?.visibility = android.view.View.VISIBLE
             }
         }
 

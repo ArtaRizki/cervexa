@@ -152,7 +152,7 @@ abstract class VideoDecodeThread (
         return Pair(width, height)
     }
 
-    private fun getDecoderMediaFormat(decoder: MediaCodec): MediaFormat {
+    private fun getDecoderMediaFormat(decoder: MediaCodec, forceLowLatency: Boolean = true): MediaFormat {
         if (DEBUG) Log.v(TAG, "getDecoderMediaFormat()")
         val safeWidthHeight = getDecoderSafeWidthHeight(decoder)
         val format = MediaFormat.createVideoFormat(mimeType, safeWidthHeight.first, safeWidthHeight.second)
@@ -161,17 +161,14 @@ abstract class VideoDecodeThread (
         else
             Log.i(TAG, "Configuring surface ${safeWidthHeight.first}x${safeWidthHeight.second} w/ '$mimeType'")
         format.setInteger(MediaFormat.KEY_ROTATION, rotation)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val caps = decoder.codecInfo.getCapabilitiesForType(mimeType)
-                if (caps.isFeatureSupported(android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
-                    format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                }
-            }
+        if (forceLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Paksa KEY_LOW_LATENCY=1 (Android 11+) meski tidak diiklankan di XML codec MediaTek;
+            // bila configure() menolak, createVideoDecoderAndStart otomatis fallback tanpa flag ini.
+            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
 
         val succeeded = MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder.codecInfo, 1)
-        Log.i(TAG, "Low-latency: $succeeded")
+        Log.i(TAG, "Low-latency: $succeeded (forceKeyLowLatency=$forceLowLatency)")
 
         return format
     }
@@ -227,8 +224,14 @@ abstract class VideoDecodeThread (
             }
         }
         decoder.setOnFrameRenderedListener(frameRenderedListener, null)
-        val format = getDecoderMediaFormat(decoder)
-        decoderCreated(decoder, format)
+        try {
+            val format = getDecoderMediaFormat(decoder, forceLowLatency = true)
+            decoderCreated(decoder, format)
+        } catch (e: Exception) {
+            Log.w(TAG, "configure() gagal dengan forced KEY_LOW_LATENCY (${e.message}), fallback standar...")
+            val fallbackFormat = getDecoderMediaFormat(decoder, forceLowLatency = false)
+            decoderCreated(decoder, fallbackFormat)
+        }
         decoder.start()
 
         val capabilities = decoder.codecInfo.getCapabilitiesForType(mimeType)

@@ -82,6 +82,19 @@ object WifiMonitor {
         }
     }
 
+    /** Ringkasan singkat kualitas link Wi-Fi aktif (RSSI dBm & link speed Mbps) untuk strip diagnostik. */
+    fun getWifiLinkDiagnostic(context: Context): String {
+        return runCatching {
+            val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return@runCatching "WiFi:N/A"
+            @Suppress("DEPRECATION")
+            val info = wifiMgr.connectionInfo ?: return@runCatching "WiFi:N/A"
+            val rssi = info.rssi
+            val speed = info.linkSpeed
+            if (rssi <= -127 && speed <= 0) "WiFi:N/A" else "WiFi:${rssi}dBm ${speed}Mbps"
+        }.getOrDefault("WiFi:N/A")
+    }
+
     private var simpleCallback: ((String?) -> Unit)? = null
     private var statusCallback: ((WifiStatus) -> Unit)? = null
     private var appCtx: Context? = null

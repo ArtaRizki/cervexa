@@ -80,7 +80,11 @@ class VideoFragmentMobile : Fragment() {
     private var ijkPlayer: IjkMediaPlayer? = null
     private var rtspProcessor: RtspProcessor? = null
     private var useRtspDirectEngine: Boolean = false
+    private var useIjkUdpTransport: Boolean = false
+    private var rtspDirectFallbackUsed: Boolean = false
     private var rtspDirectFailCount: Int = 0
+    private var tvStreamDiag: TextView? = null
+    private var diagJob: Job? = null
     private var videoSurface: android.view.Surface? = null
     private var textureView: android.view.TextureView? = null
     private var ivVideoImageResolution = Pair(0, 0)
@@ -233,6 +237,7 @@ class VideoFragmentMobile : Fragment() {
         loadSavedColorCalibration(requireContext())
         showAppTimestamp = StorageUtils.isAppTimestampEnabled(requireContext())
         useRtspDirectEngine = DeviceTypeDetector.shouldUseRtspDirectEngine(requireContext())
+        useIjkUdpTransport = DeviceTypeDetector.shouldUseIjkUdpTransport(requireContext())
         if (useRtspDirectEngine) {
             runCatching { MediaCodecHelper.initialize(requireContext().applicationContext, "") }
         }
@@ -243,6 +248,9 @@ class VideoFragmentMobile : Fragment() {
 
         clockJob?.cancel()
         clockJob = null
+        diagJob?.cancel()
+        diagJob = null
+        tvStreamDiag = null
         liveFrameJob?.cancel()
         liveFrameJob = null
         liveResyncJob?.cancel()
@@ -264,10 +272,13 @@ class VideoFragmentMobile : Fragment() {
 
         if (!isStreamRunning()) startVlcStream()
         startOverlayClock()
+        startStreamDiagUpdater()
     }
 
     override fun onPause() {
         super.onPause()
+        diagJob?.cancel()
+        diagJob = null
         if (record.get()) stopVideoRecording()
         hudHandler.removeCallbacks(hudTick)
         binding.recordHud.visibility = View.GONE
@@ -526,16 +537,18 @@ class VideoFragmentMobile : Fragment() {
             val finalUrl = if (user.isNotEmpty() && !rtspUrl.contains("//$user"))
                 rtspUrl.replace("rtsp://", "rtsp://$user:$pass@") else rtspUrl
 
-            // === KONFIGURASI LOW-LATENCY & ANTI-SMEARING (RTSP TCP + DECODER TUNED) ===
+            // === KONFIGURASI LOW-LATENCY & ANTI-SMEARING (RTSP UDP/TCP + 512KB BUFFER + DECODER TUNED) ===
             val useHw = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
+            val transportMode = if (useIjkUdpTransport) "udp" else "tcp"
+            Log.i(TAG, "[IJK] Starting stream (transport=$transportMode, useHw=$useHw)")
             val player = IjkMediaPlayer().apply {
                 IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_WARN)
 
                 // ── FORMAT (FFmpeg demuxer) ──
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "fflags", "nobuffer")
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "flush_packets", 1L)
-                // Gunakan TCP (sama seperti LibVLC di Smart TV) agar nol packet loss / nol gambar pecah H.264
-                setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rtsp_transport", "tcp")
+                // UDP = nol buffer kirim TCP kamera (ultra low-latency); TCP = stabil anti-loss
+                setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rtsp_transport", transportMode)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 0L)
                 // Deteksi header stream (SPS/PPS) cepat & stabil — analyzeduration dalam mikrodetik (100000us = 100ms)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 32768L)
@@ -743,6 +756,7 @@ class VideoFragmentMobile : Fragment() {
                             if (rtspDirectFailCount >= 3) {
                                 Log.w(TAG, "[RTSP-Direct] 3x gagal, fallback otomatis ke IjkPlayer (TCP)")
                                 useRtspDirectEngine = false
+                                rtspDirectFallbackUsed = true
                                 binding.tvStatusImage?.text = "Beralih ke IjkPlayer..."
                             } else {
                                 binding.tvStatusImage?.text = "Menghubungkan ulang..."
@@ -1353,6 +1367,80 @@ class VideoFragmentMobile : Fragment() {
         }
     }
 
+    /**
+     * Strip diagnostik 1 baris di pojok kiri-atas videoContainer (tidak ikut terekam di snapshot/video)
+     * agar hasil tes di lapangan langsung memperlihatkan Engine, Decoder, Queue/Cache, Resolusi, & Sinyal Wi-Fi.
+     */
+    private fun ensureStreamDiagView(): TextView {
+        tvStreamDiag?.let { return it }
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val padH = (6 * density).toInt()
+        val padV = (2 * density).toInt()
+        val marginTop = (6 * density).toInt()
+        val marginStart = ((if (isLandscape()) 96 else 6) * density).toInt()
+        return TextView(ctx).apply {
+            setTextColor(0xEEFFFFFF.toInt())
+            setBackgroundColor(0x88000000.toInt())
+            typeface = Typeface.MONOSPACE
+            textSize = 10f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(padH, padV, padH, padV)
+            elevation = 6f
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                setMargins(marginStart, marginTop, (6 * density).toInt(), 0)
+            }
+            binding.videoContainer.addView(this)
+            tvStreamDiag = this
+        }
+    }
+
+    private fun startStreamDiagUpdater() {
+        diagJob?.cancel()
+        if (!isAdded || view == null) return
+        val diagView = ensureStreamDiagView()
+        diagJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
+            while (isActive) {
+                if (diagView.visibility != View.VISIBLE) {
+                    delay(1000L)
+                    continue
+                }
+                val ctx = context ?: break
+                val res = if (ivVideoImageResolution.first > 0) {
+                    "${ivVideoImageResolution.first}x${ivVideoImageResolution.second}"
+                } else {
+                    "..."
+                }
+                val wifi = WifiMonitor.getWifiLinkDiagnostic(ctx)
+                val hwFlag = if (DeviceTypeDetector.isHwDecoderEnabled(ctx)) "HW" else "SW"
+                val line = if (useRtspDirectEngine && rtspProcessor != null) {
+                    val proc = rtspProcessor!!
+                    val st = runCatching { proc.statistics }.getOrNull()
+                    val codecShort = st?.videoDecoderName?.substringAfterLast('.')?.take(14) ?: hwFlag
+                    val decType = if (st?.videoDecoderType == VideoDecodeThread.DecoderType.SOFTWARE) "SW" else "HW"
+                    val decMs = st?.videoDecoderLatencyMsec?.takeIf { it >= 0 }?.let { "${it}ms" } ?: "-"
+                    "RTSP-Direct(TCP) | $codecShort($decType) | Q:${proc.videoQueueSize}/${proc.videoQueueCapacity} | Dec:$decMs | $res | $wifi"
+                } else {
+                    val proto = if (useIjkUdpTransport) "UDP" else "TCP"
+                    val fb = if (rtspDirectFallbackUsed) "[FB]" else ""
+                    val cacheMs = runCatching { ijkPlayer?.videoCachedDuration ?: -1L }.getOrDefault(-1L)
+                    val cacheStr = if (cacheMs >= 0L) "${cacheMs}ms" else "-"
+                    "IJK($proto)$fb | $hwFlag | Cache:$cacheStr | $res | $wifi"
+                }
+                diagView.text = line
+                delay(1000L)
+            }
+        }
+    }
+
     private fun stopStreamAndExit() {
         stopVideoRecording()
         stopVlcStream()
@@ -1857,6 +1945,7 @@ class VideoFragmentMobile : Fragment() {
         
         btnHideDebug?.setOnClickListener {
             svDebugPanel?.visibility = android.view.View.GONE
+            tvStreamDiag?.visibility = android.view.View.GONE
         }
         
         btnExportConfig?.setOnClickListener {
@@ -1881,8 +1970,10 @@ class VideoFragmentMobile : Fragment() {
         btnToggleDebug?.setOnClickListener {
             if (svDebugPanel?.visibility == android.view.View.VISIBLE) {
                 svDebugPanel?.visibility = android.view.View.GONE
+                tvStreamDiag?.visibility = android.view.View.GONE
             } else {
                 svDebugPanel?.visibility = android.view.View.VISIBLE
+                tvStreamDiag?.visibility = android.view.View.VISIBLE
             }
         }
 

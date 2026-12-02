@@ -52,8 +52,14 @@ class RtspProcessor(
     private var requestAudio = true
     private var requestApplication = false
     private var rtspThread: RtspThread? = null
-    private var videoFrameQueue = VideoFrameQueue(60)
+    private var videoFrameQueue = VideoFrameQueue(15)
     private var audioFrameQueue = AudioFrameQueue(10)
+
+    val videoQueueSize: Int
+        get() = videoFrameQueue.size
+
+    val videoQueueCapacity: Int
+        get() = videoFrameQueue.capacity
     private var videoDecodeThread: VideoDecodeThread? = null
     private var audioDecodeThread: AudioDecodeThread? = null
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -261,7 +267,10 @@ class RtspProcessor(
             if (isKeyframe && videoFrameQueue.size > 2) {
                 videoFrameQueue.clear()
             }
-            videoFrameQueue.push(videoFrame)
+            if (!videoFrameQueue.push(videoFrame) && isKeyframe) {
+                videoFrameQueue.clear()
+                videoFrameQueue.push(videoFrame)
+            }
             dataListener?.onRtspDataVideoNalUnitReceived(
                 videoFrame.data,
                 videoFrame.offset,
@@ -498,6 +507,9 @@ class RtspProcessor(
             }
             // Read SPS frame
             val spsSet = SeqParameterSet.read(spsBufferReadFrame)
+            if (spsSet.vuiParams == null) {
+                return frame
+            }
 
             // adding VUI might decrease latency for some streams, if max_dec_frame_buffering is set properly
             // https://community.intel.com/t5/Media-Intel-oneAPI-Video/h-264-decoder-gives-two-frames-latency-while-decoding-a-stream/td-p/1099694

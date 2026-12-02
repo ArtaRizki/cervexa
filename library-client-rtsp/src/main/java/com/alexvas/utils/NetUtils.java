@@ -84,6 +84,12 @@ public class NetUtils {
         SSLContext sslContext = SSLContext.getInstance("TLS");
         sslContext.init(null, new TrustManager[] { new FakeX509TrustManager() }, null);
         SSLSocket sslSocket = (SSLSocket) sslContext.getSocketFactory().createSocket();
+        try {
+            sslSocket.setReceiveBufferSize(65536);
+            sslSocket.setTcpNoDelay(true);
+            sslSocket.setTrafficClass(0x10); // IPTOS_LOWDELAY
+        } catch (Exception ignored) {
+        }
         sslSocket.connect(new InetSocketAddress(dstName, dstPort), timeout);
         sslSocket.setSoLinger(false, 1);
         sslSocket.setSoTimeout(timeout);
@@ -95,6 +101,13 @@ public class NetUtils {
         if (DEBUG)
             Log.v(TAG, "createSocketAndConnect(dstName=" + dstName + ", dstPort=" + dstPort + ", timeout=" + timeout + ")");
         Socket socket = new Socket();
+        try {
+            // Batasi SO_RCVBUF sebelum connect agar TCP window tidak menimbun video usang berdetik-detik di kernel Android 14
+            socket.setReceiveBufferSize(65536);
+            socket.setTcpNoDelay(true);
+            socket.setTrafficClass(0x10); // IPTOS_LOWDELAY
+        } catch (Exception ignored) {
+        }
         socket.connect(new InetSocketAddress(dstName, dstPort), timeout);
         socket.setSoLinger(false, 1);
         socket.setSoTimeout(timeout);

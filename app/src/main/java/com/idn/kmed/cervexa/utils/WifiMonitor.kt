@@ -47,6 +47,41 @@ object WifiMonitor {
     @Volatile
     var isLiveStreamActive: Boolean = false
 
+    private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+
+    /**
+     * Mengaktifkan WifiLock mode WIFI_MODE_FULL_LOW_LATENCY (Android 10+) saat live stream aktif
+     * agar driver Wi-Fi (MediaTek/Android 14) mematikan Wi-Fi Power Save (DTIM sleep) dan menunda
+     * background Wi-Fi scanning pada hotspot kamera tanpa internet sejak detik pertama.
+     */
+    fun acquireLowLatencyWifiLock(context: Context) {
+        runCatching {
+            val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return
+            val existing = lowLatencyWifiLock
+            if (existing?.isHeld == true) return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = existing ?: wifiMgr.createWifiLock(mode, "Cervexa:RtspLowLatency").apply {
+                setReferenceCounted(false)
+                lowLatencyWifiLock = this
+            }
+            lock.acquire()
+        }
+    }
+
+    fun releaseLowLatencyWifiLock() {
+        runCatching {
+            lowLatencyWifiLock?.let { lock ->
+                if (lock.isHeld) lock.release()
+            }
+        }
+    }
+
     private var simpleCallback: ((String?) -> Unit)? = null
     private var statusCallback: ((WifiStatus) -> Unit)? = null
     private var appCtx: Context? = null

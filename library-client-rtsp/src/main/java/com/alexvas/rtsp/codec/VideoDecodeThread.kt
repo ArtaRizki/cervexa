@@ -368,13 +368,16 @@ abstract class VideoDecodeThread (
 
                         if (exitFlag.get()) break
 
-                        // Get all output buffer frames until no buffer from decoder available (INFO_TRY_AGAIN_LATER).
-                        // Single input buffer frame can contain several frames, e.g. SPS + PPS + IDR.
-                        // Thus dequeueOutputBuffer should be called several times.
-                        // First time it obtains SPS + PPS, second one - IDR frame.
+                        // Kuras seluruh output buffer yang sudah siap tanpa menunda (low-latency drain)
+                        var firstDrainPass = true
                         do {
-                            // For the first time wait for a frame within 100 msec, next times no timeout
-                            val timeout = if (frameAlreadyDequeued || !firstFrameDecoded) 0L else DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US
+                            // Tunggu singkat (5ms) hanya pada pass pertama; pass berikutnya non-blocking (0L)
+                            val timeout = if (firstDrainPass && !frameAlreadyDequeued && firstFrameDecoded) {
+                                DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US
+                            } else {
+                                0L
+                            }
+                            firstDrainPass = false
                             val outIndex = decoder.dequeueOutputBuffer(bufferInfo, timeout)
                             when (outIndex) {
                                 // Resolution changed
@@ -432,9 +435,7 @@ abstract class VideoDecodeThread (
                                     }
                                 }
                             }
-                        // For SPS/PPS frame request another frame (IDR)
-                        } while (outIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED || outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED)
-//                      } while (outIndex != MediaCodec.INFO_TRY_AGAIN_LATER)
+                        } while (!exitFlag.get() && (outIndex >= 0 || outIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED || outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED))
 
                         // All decoded frames have been rendered, we can stop playing now
                         if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -511,8 +512,8 @@ abstract class VideoDecodeThread (
         internal val TAG: String = VideoDecodeThread::class.java.simpleName
         private const val DEBUG = false
 
-        private val DEQUEUE_INPUT_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(500)
-        private val DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(100)
+        private val DEQUEUE_INPUT_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(50)
+        private val DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(5)
     }
 
 }

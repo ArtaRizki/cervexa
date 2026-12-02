@@ -649,6 +649,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         if (usePhoneCamera || mediaPlayer != null) return
         ensureCameraNetworkBound()
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = true
+        com.idn.kmed.cervexa.utils.WifiMonitor.acquireLowLatencyWifiLock(requireContext())
         binding.pbLoadingImage.visibility = View.VISIBLE
         binding.vShutterImage.visibility = View.VISIBLE
 
@@ -912,6 +913,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
     private fun stopVlcStream() {
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = false
+        com.idn.kmed.cervexa.utils.WifiMonitor.releaseLowLatencyWifiLock()
         retryStreamJob?.cancel()
         retryStreamJob = null
         releaseVlcOnly()

@@ -511,6 +511,7 @@ class VideoFragmentMobile : Fragment() {
         }
         val tv = textureView ?: return
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = true
+        com.idn.kmed.cervexa.utils.WifiMonitor.acquireLowLatencyWifiLock(requireContext())
         binding.pbLoadingImage.visibility = View.VISIBLE
         binding.vShutterImage.visibility = View.VISIBLE
 
@@ -836,6 +837,7 @@ class VideoFragmentMobile : Fragment() {
 
     private fun stopVlcStream() {
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = false
+        com.idn.kmed.cervexa.utils.WifiMonitor.releaseLowLatencyWifiLock()
         retryStreamJob?.cancel()
         retryStreamJob = null
         releasePlayerOnly()

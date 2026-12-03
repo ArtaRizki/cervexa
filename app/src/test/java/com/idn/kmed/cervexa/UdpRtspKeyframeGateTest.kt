@@ -177,4 +177,69 @@ class UdpRtspKeyframeGateTest : StringSpec({
         gate.waitingForKeyFrame shouldBe false
         gate.keyFrameRecoveriesCount shouldBe 2L
     }
+
+    "VideoKeyframeGate ignores isolated 1-packet P-frame blip but locks and auto-unblocks on burst/IDR loss" {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
+        val idrSlice = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte())
+        val pSlice = byteArrayOf(0, 0, 0, 1, 0x41, 0x9A.toByte(), 0x01)
+
+        val gate = VideoKeyframeGate(initialSps = sps, initialPps = pps, maxHoldMs = 2000L)
+        // Initial unlock on first IDR
+        gate.processNalUnit(idrSlice, false, nowMs = 1000L).shouldNotBeNull()
+        gate.waitingForKeyFrame shouldBe false
+
+        // Isolated 1-packet loss in P-frame must NOT freeze the remaining 4s GOP
+        val lockedOnSingle = gate.onPacketLoss(droppedCount = 1, inKeyframe = false, nowMs = 1500L)
+        lockedOnSingle shouldBe false
+        gate.waitingForKeyFrame shouldBe false
+        gate.processNalUnit(pSlice, false, nowMs = 1533L) shouldBe pSlice
+
+        // Burst loss (>= 2 packets) MUST lock the gate and suppress P-frames during hold window
+        val lockedOnBurst = gate.onPacketLoss(droppedCount = 2, inKeyframe = false, nowMs = 2000L)
+        lockedOnBurst shouldBe true
+        gate.waitingForKeyFrame shouldBe true
+        gate.processNalUnit(pSlice, false, nowMs = 3500L).shouldBeNull()
+
+        // After maxHoldMs (2000ms), gate auto-unblocks cleanly so video never stays "Stopped"
+        gate.processNalUnit(pSlice, false, nowMs = 4050L) shouldBe pSlice
+        gate.waitingForKeyFrame shouldBe false
+        gate.autoUnblocksCount shouldBe 1L
+    }
+
+    "RtpH264Parser.isAssemblingKeyframe detects mid-IDR vs mid-P-frame and 64-slot reorder rescues large bursts" {
+        val parser = RtpH264Parser()
+        val idrStart = byteArrayOf(0x7C, (0x80 or VideoCodecUtils.NAL_IDR_SLICE.toInt()).toByte(), 0x11, 0x22)
+        val pStart = byteArrayOf(0x5C, (0x80 or VideoCodecUtils.NAL_SLICE.toInt()).toByte(), 0x11, 0x22)
+
+        parser.isAssemblingKeyframe() shouldBe false
+        parser.processRtpPacketAndGetNalUnit(idrStart, idrStart.size, false).shouldBeNull()
+        parser.isAssemblingKeyframe() shouldBe true
+        parser.reset()
+        parser.isAssemblingKeyframe() shouldBe false
+
+        parser.processRtpPacketAndGetNalUnit(pStart, pStart.size, false).shouldBeNull()
+        parser.isAssemblingKeyframe() shouldBe false
+        parser.reset()
+
+        // 64-slot / 40ms reorder buffer rescues a 30-packet out-of-order burst with 0 gaps
+        val reorder = UdpRtpReorderBuffer(maxBufferedPackets = 64, maxWaitMs = 40L)
+        val delivered = mutableListOf<Int>()
+        var gaps = 0
+        val cb = object : UdpRtpReorderBuffer.DeliveryCallback {
+            override fun onSequenceGap(droppedCount: Int) { gaps += droppedCount }
+            override fun onPacketReady(packet: UdpRtpReorderBuffer.BufferedRtpPacket) {
+                delivered.add(packet.header.sequenceNumber)
+            }
+        }
+        reorder.push(makeBuffered(100, byteArrayOf(1), 1000L), cb)
+        // Packet 101 arrives 10ms late, after packets 102..131 have already arrived
+        for (s in 102..131) {
+            reorder.push(makeBuffered(s, byteArrayOf(2), 1005L), cb)
+        }
+        reorder.push(makeBuffered(101, byteArrayOf(3), 1010L), cb)
+
+        gaps shouldBe 0
+        delivered shouldBe (100..131).toList()
+    }
 })

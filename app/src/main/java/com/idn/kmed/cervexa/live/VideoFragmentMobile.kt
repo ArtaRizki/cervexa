@@ -101,6 +101,8 @@ class VideoFragmentMobile : Fragment() {
     private var liveStreamStartMs: Long = 0L
     @Volatile
     private var lastVideoFrameAtMs: Long = 0L
+    @Volatile
+    private var lastSilentRefreshAtMs: Long = 0L
     private var lastSnapshotMs: Long = 0L  // Catat waktu capture terakhir
 
     // ==== Session / Storage ====
@@ -726,6 +728,7 @@ class VideoFragmentMobile : Fragment() {
 
                     override fun onRtspFirstFrameRendered() {
                         rtspDirectFailCount = 0
+                        lastVideoFrameAtMs = android.os.SystemClock.elapsedRealtime()
                         activity?.runOnUiThread {
                             if (!isAdded) return@runOnUiThread
                             binding.pbLoadingImage.visibility = View.GONE
@@ -792,6 +795,7 @@ class VideoFragmentMobile : Fragment() {
             liveStreamStartMs = android.os.SystemClock.elapsedRealtime()
             processor.start(requestVideo = true, requestAudio = false, requestApplication = false)
             startLiveFrameGrabber()
+            startLiveResyncWatchdog()
         }.onFailure {
             Log.e(TAG, "[RTSP-Direct] Start error", it)
             rtspDirectFailCount++
@@ -906,10 +910,42 @@ class VideoFragmentMobile : Fragment() {
     }
 
     /**
-     * Watchdog ganda untuk IjkPlayer:
-     * 1. Stale-Frame Auto-Reconnect (UDP & TCP): jika > 4,5 detik tidak ada frame baru di TextureView
-     *    (mis. session timeout RTSP UDP setelah beberapa menit / gangguan Wi-Fi), otomatis reconnect cepat.
-     * 2. Anti-drift halus berbasis playback speed (khusus TCP): percepat sementara bila buffer menumpuk.
+     * Silent Fast Refresh khusus RTSP Direct UDP:
+     * Menyegarkan sesi RTSP di latar belakang TANPA layar hitam atau spinner agar kamera Elikliv MS2
+     * langsung memancarkan IDR Keyframe baru (~0,5 detik) bila frame sempat terhenti.
+     */
+    private fun silentRefreshRtspDirectStream() {
+        if (!isAdded || !isResumed || record.get() || !useRtspDirectEngine) return
+        if (retryStreamJob?.isActive == true) return
+        val tv = textureView ?: return
+        val rtspUrl = liveViewModel.rtspRequest.value ?: return
+        retryStreamJob = viewLifecycleOwner.lifecycleScope.launch {
+            liveResyncJob?.cancel()
+            val oldRtsp = rtspProcessor
+            val oldSurface = videoSurface
+            rtspProcessor = null
+            oldRtsp?.statusListener = null
+            videoSurface = null
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    oldRtsp?.stop()
+                    oldRtsp?.stopDecoders()
+                    Thread.sleep(80L)
+                    oldSurface?.release()
+                }
+            }
+            if (!isAdded || !isResumed || record.get() || rtspProcessor != null) return@launch
+            ensureCameraNetworkBound()
+            startRtspDirectStream(tv, rtspUrl)
+        }
+    }
+
+    /**
+     * Watchdog frame & anti-drift untuk RTSP Direct maupun IjkPlayer:
+     * 1. RTSP Direct UDP: pantau frame nyata di TextureView; jika > 2,8 detik terhenti, lakukan Silent Fast Refresh
+     *    (tanpa layar hitam/spinner) untuk memicu IDR baru dari kamera, dan full retry jika > 6,5 detik.
+     * 2. IjkPlayer UDP/TCP: jika > 4,5 detik tidak ada frame baru, otomatis reconnect cepat.
+     * 3. Anti-drift playback speed (khusus IjkPlayer TCP): percepat sementara bila buffer menumpuk.
      */
     private fun startLiveResyncWatchdog() {
         liveResyncJob?.cancel()
@@ -917,13 +953,36 @@ class VideoFragmentMobile : Fragment() {
         liveResyncJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
             var currentSpeed = 1.0f
             while (isActive) {
-                delay(1500L)
+                delay(1000L)
                 if (!isAdded || !isResumed) continue
                 val now = android.os.SystemClock.elapsedRealtime()
                 val elapsedSinceStart = now - liveStreamStartMs
                 val staleMs = now - maxOf(lastVideoFrameAtMs, liveStreamStartMs)
 
-                // Deteksi stream berhenti / unconnection diam-diam pada RTSP UDP/TCP
+                if (useRtspDirectEngine) {
+                    if (useRtspDirectUdpTransport && elapsedSinceStart > 4500L && !record.get()) {
+                        if (staleMs > 2800L && (now - lastSilentRefreshAtMs) > 6500L) {
+                            lastSilentRefreshAtMs = now
+                            Log.w(TAG, "[RTSP-Direct-Watchdog] Frame tertahan ${staleMs}ms -> Silent Fast Refresh")
+                            withContext(Dispatchers.Main) {
+                                if (isAdded && isResumed) silentRefreshRtspDirectStream()
+                            }
+                            break
+                        } else if (staleMs > 6500L) {
+                            Log.w(TAG, "[RTSP-Direct-Watchdog] Tidak ada frame ${staleMs}ms -> full reconnect")
+                            withContext(Dispatchers.Main) {
+                                if (isAdded && isResumed) {
+                                    binding.tvStatusImage?.text = "Menghubungkan ulang..."
+                                    scheduleStreamRetry()
+                                }
+                            }
+                            break
+                        }
+                    }
+                    continue
+                }
+
+                // Deteksi stream berhenti / unconnection diam-diam pada IjkPlayer UDP/TCP
                 if (elapsedSinceStart > 6000L && staleMs > 4500L && !record.get()) {
                     Log.w(TAG, "[Stale-Watchdog] Tidak ada frame baru selama ${staleMs}ms -> auto-reconnect")
                     withContext(Dispatchers.Main) {
@@ -935,7 +994,7 @@ class VideoFragmentMobile : Fragment() {
                     break
                 }
 
-                // Speed catch-up hanya untuk TCP (UDP tidak butuh manipulasi playback speed)
+                // Speed catch-up hanya untuk IjkPlayer TCP (UDP tidak butuh manipulasi playback speed)
                 if (!useIjkUdpTransport) {
                     val player = ijkPlayer ?: continue
                     if (!player.isPlaying) continue

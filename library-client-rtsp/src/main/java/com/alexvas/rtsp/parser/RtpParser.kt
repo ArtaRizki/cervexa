@@ -18,6 +18,9 @@ abstract class RtpParser {
         fragmentedPackets = 0
     }
 
+    /** Returns true if a fragmented keyframe (IDR/IRAP) is currently mid-assembly. */
+    open fun isAssemblingKeyframe(): Boolean = false
+
     protected fun writeNalPrefix0001(buffer: ByteArray) {
         buffer[0] = 0x00
         buffer[1] = 0x00

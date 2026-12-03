@@ -1,6 +1,7 @@
 package com.alexvas.rtsp.parser
 
 import android.util.Log
+import com.alexvas.utils.VideoCodecUtils
 
 class RtpH265Parser: RtpParser() {
 
@@ -120,6 +121,14 @@ class RtpH265Parser: RtpParser() {
         }
         fragmentedPackets = 0
         fragmentedBufferLength = 0
+    }
+
+    override fun isAssemblingKeyframe(): Boolean {
+        val first = fragmentedBuffer[0] ?: return false
+        val nalType = ((first[0].toInt() shr 1) and 0x3F).toByte()
+        return nalType == VideoCodecUtils.H265_NAL_IDR_W_RADL ||
+            nalType == VideoCodecUtils.H265_NAL_IDR_N_LP ||
+            nalType == VideoCodecUtils.H265_NAL_CRA_NUT
     }
 
     companion object {

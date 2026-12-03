@@ -3,17 +3,20 @@ package com.alexvas.rtsp.parser
 import com.alexvas.utils.VideoCodecUtils
 
 /**
- * Keyframe Gate for RTSP-over-UDP video decoding.
+ * Severity-aware, time-capped Keyframe Gate for RTSP-over-UDP video decoding.
  *
- * After any RTP packet loss ([onPacketLoss]), drops all dependent inter-frames (P/B slices)
- * until a complete, intact keyframe (H.264 IDR or H.265 IRAP/IDR) arrives.
- * Always keeps the latest SPS/PPS (and VPS for H.265) cached so MediaCodec recovers cleanly
- * without ever rendering gray/green corrupted macroblocks.
+ * - Always waits for an intact initial keyframe (IDR/IRAP) so MediaCodec starts cleanly.
+ * - On an isolated 1-packet P-frame drop (after RtpParser.reset() already discarded the broken slice),
+ *   does NOT freeze the remaining 4-second GOP — avoids "Stopped" stalls on minor Wi-Fi blips.
+ * - On a burst loss (>= 2 dropped packets) or a damaged keyframe, holds the last crisp frame
+ *   until the next clean IDR arrives, capped at [maxHoldMs] so long-GOP cameras (4-8s) can never
+ *   permanently freeze the display.
  */
 class VideoKeyframeGate(
     initialSps: ByteArray? = null,
     initialPps: ByteArray? = null,
-    initialVps: ByteArray? = null
+    initialVps: ByteArray? = null,
+    private val maxHoldMs: Long = DEFAULT_MAX_HOLD_MS
 ) {
     private var cachedSps: ByteArray? = initialSps
     private var cachedPps: ByteArray? = initialPps
@@ -22,6 +25,9 @@ class VideoKeyframeGate(
 
     private var pendingAud: ByteArray = EMPTY
     private var pendingSei: ByteArray = EMPTY
+
+    private var hasHadFirstKeyFrame: Boolean = false
+    private var lockedSinceMs: Long = 0L
 
     var waitingForKeyFrame: Boolean = true
         private set
@@ -32,33 +38,54 @@ class VideoKeyframeGate(
     var keyFrameRecoveriesCount: Long = 0L
         private set
 
+    var autoUnblocksCount: Long = 0L
+        private set
+
+    /** Unconditional packet-loss lock (used for burst/unknown loss or legacy callers). */
     fun onPacketLoss() {
-        waitingForKeyFrame = true
-        pendingAud = EMPTY
-        pendingSei = EMPTY
+        onPacketLoss(droppedCount = 2, inKeyframe = true, nowMs = System.currentTimeMillis())
     }
 
-    fun processNalUnit(nalUnit: ByteArray, isH265: Boolean): ByteArray? {
+    /**
+     * Severity-aware packet-loss handler.
+     * Returns true if the gate is now locked waiting for a fresh keyframe (caller may send RTCP PLI).
+     */
+    fun onPacketLoss(droppedCount: Int, inKeyframe: Boolean, nowMs: Long): Boolean {
+        pendingAud = EMPTY
+        pendingSei = EMPTY
+
+        val shouldLock = inKeyframe || droppedCount >= BURST_LOSS_THRESHOLD || waitingForKeyFrame
+        if (shouldLock) {
+            if (!waitingForKeyFrame || lockedSinceMs == 0L) {
+                lockedSinceMs = nowMs
+            }
+            waitingForKeyFrame = true
+        }
+        return waitingForKeyFrame
+    }
+
+    fun processNalUnit(nalUnit: ByteArray, isH265: Boolean): ByteArray? =
+        processNalUnit(nalUnit, isH265, System.currentTimeMillis())
+
+    fun processNalUnit(nalUnit: ByteArray, isH265: Boolean, nowMs: Long): ByteArray? {
         if (nalUnit.isEmpty()) return null
         val type = VideoCodecUtils.getNalUnitType(nalUnit, 0, nalUnit.size, isH265)
 
         if (!isH265) {
-            return processH264(nalUnit, type)
+            return processH264(nalUnit, type, nowMs)
         }
-        return processH265(nalUnit, type)
+        return processH265(nalUnit, type, nowMs)
     }
 
-    private fun processH264(nalUnit: ByteArray, type: Byte): ByteArray? {
+    private fun processH264(nalUnit: ByteArray, type: Byte, nowMs: Long): ByteArray? {
         return when (type) {
             VideoCodecUtils.NAL_SPS -> {
                 cachedSps = nalUnit
                 freshCodecConfig = true
-                // Some cameras bundle SPS+PPS+IDR in a single NAL buffer
                 if (nalUnit.size > VideoCodecUtils.MAX_NAL_SPS_SIZE &&
                     VideoCodecUtils.isAnyKeyFrame(nalUnit, 0, minOf(nalUnit.size, 1000), false)
                 ) {
-                    if (waitingForKeyFrame) keyFrameRecoveriesCount++
-                    waitingForKeyFrame = false
+                    unlockOnCleanKeyFrame()
                     freshCodecConfig = false
                     nalUnit
                 } else {
@@ -72,8 +99,7 @@ class VideoKeyframeGate(
                 if (nalUnit.size > VideoCodecUtils.MAX_NAL_SPS_SIZE &&
                     VideoCodecUtils.isAnyKeyFrame(nalUnit, 0, minOf(nalUnit.size, 1000), false)
                 ) {
-                    if (waitingForKeyFrame) keyFrameRecoveriesCount++
-                    waitingForKeyFrame = false
+                    unlockOnCleanKeyFrame()
                     freshCodecConfig = false
                     nalUnit
                 } else {
@@ -93,8 +119,7 @@ class VideoKeyframeGate(
 
             VideoCodecUtils.NAL_IDR_SLICE -> {
                 val wasWaiting = waitingForKeyFrame
-                waitingForKeyFrame = false
-                if (wasWaiting) keyFrameRecoveriesCount++
+                unlockOnCleanKeyFrame()
 
                 val sps = cachedSps
                 val pps = cachedPps
@@ -113,25 +138,25 @@ class VideoKeyframeGate(
 
             else -> {
                 if (waitingForKeyFrame) {
-                    suppressedFramesCount++
-                    pendingAud = EMPTY
-                    pendingSei = EMPTY
-                    null
-                } else {
-                    val out = if (pendingAud.isNotEmpty() || pendingSei.isNotEmpty()) {
-                        combine(pendingAud, pendingSei, nalUnit)
+                    if (shouldAutoUnblock(nowMs)) {
+                        waitingForKeyFrame = false
+                        lockedSinceMs = 0L
+                        autoUnblocksCount++
+                        deliverInterFrame(nalUnit)
                     } else {
-                        nalUnit
+                        suppressedFramesCount++
+                        pendingAud = EMPTY
+                        pendingSei = EMPTY
+                        null
                     }
-                    pendingAud = EMPTY
-                    pendingSei = EMPTY
-                    out
+                } else {
+                    deliverInterFrame(nalUnit)
                 }
             }
         }
     }
 
-    private fun processH265(nalUnit: ByteArray, type: Byte): ByteArray? {
+    private fun processH265(nalUnit: ByteArray, type: Byte, nowMs: Long): ByteArray? {
         return when (type) {
             VideoCodecUtils.H265_NAL_VPS -> {
                 cachedVps = nalUnit
@@ -165,8 +190,7 @@ class VideoKeyframeGate(
             VideoCodecUtils.H265_NAL_IDR_N_LP,
             VideoCodecUtils.H265_NAL_CRA_NUT -> {
                 val wasWaiting = waitingForKeyFrame
-                waitingForKeyFrame = false
-                if (wasWaiting) keyFrameRecoveriesCount++
+                unlockOnCleanKeyFrame()
 
                 val vps = cachedVps
                 val sps = cachedSps
@@ -190,26 +214,53 @@ class VideoKeyframeGate(
 
             else -> {
                 if (waitingForKeyFrame) {
-                    suppressedFramesCount++
-                    pendingAud = EMPTY
-                    pendingSei = EMPTY
-                    null
-                } else {
-                    val out = if (pendingAud.isNotEmpty() || pendingSei.isNotEmpty()) {
-                        combine(pendingAud, pendingSei, nalUnit)
+                    if (shouldAutoUnblock(nowMs)) {
+                        waitingForKeyFrame = false
+                        lockedSinceMs = 0L
+                        autoUnblocksCount++
+                        deliverInterFrame(nalUnit)
                     } else {
-                        nalUnit
+                        suppressedFramesCount++
+                        pendingAud = EMPTY
+                        pendingSei = EMPTY
+                        null
                     }
-                    pendingAud = EMPTY
-                    pendingSei = EMPTY
-                    out
+                } else {
+                    deliverInterFrame(nalUnit)
                 }
             }
         }
     }
 
+    private fun unlockOnCleanKeyFrame() {
+        if (waitingForKeyFrame) keyFrameRecoveriesCount++
+        waitingForKeyFrame = false
+        hasHadFirstKeyFrame = true
+        lockedSinceMs = 0L
+    }
+
+    private fun shouldAutoUnblock(nowMs: Long): Boolean {
+        return hasHadFirstKeyFrame &&
+            maxHoldMs > 0L &&
+            lockedSinceMs > 0L &&
+            (nowMs - lockedSinceMs) >= maxHoldMs
+    }
+
+    private fun deliverInterFrame(nalUnit: ByteArray): ByteArray {
+        val out = if (pendingAud.isNotEmpty() || pendingSei.isNotEmpty()) {
+            combine(pendingAud, pendingSei, nalUnit)
+        } else {
+            nalUnit
+        }
+        pendingAud = EMPTY
+        pendingSei = EMPTY
+        return out
+    }
+
     companion object {
         private val EMPTY = ByteArray(0)
+        const val BURST_LOSS_THRESHOLD = 2
+        const val DEFAULT_MAX_HOLD_MS = 2200L
 
         private fun combine(vararg parts: ByteArray): ByteArray {
             var total = 0

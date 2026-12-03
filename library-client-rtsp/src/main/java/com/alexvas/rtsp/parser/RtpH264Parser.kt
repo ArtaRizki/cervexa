@@ -127,6 +127,11 @@ class RtpH264Parser: RtpParser() {
         fragmentedBufferLength = 0
     }
 
+    override fun isAssemblingKeyframe(): Boolean {
+        val first = fragmentedBuffer[0] ?: return false
+        return (first[0].toInt() and 0x1F).toByte() == VideoCodecUtils.NAL_IDR_SLICE
+    }
+
     companion object {
         private val TAG: String = RtpH264Parser::class.java.simpleName
         private const val DEBUG = false

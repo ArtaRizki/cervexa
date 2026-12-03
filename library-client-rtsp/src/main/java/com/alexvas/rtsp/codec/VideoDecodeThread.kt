@@ -304,26 +304,22 @@ abstract class VideoDecodeThread (
                 val keyframesTimestamps = HashMap<Long, Long>()
 
                 var frameQueuedMsec = System.currentTimeMillis()
-                var frameAlreadyDequeued = false
+                var pendingFrame: FrameQueue.VideoFrame? = null
 
                 // Main loop
                 while (!exitFlag.get()) {
                     try {
-                        val inIndex: Int = decoder.dequeueInputBuffer(DEQUEUE_INPUT_TIMEOUT_US)
-                        if (inIndex >= 0) {
-                            // fill inputBuffers[inputBufferIndex] with valid data
-                            val byteBuffer: ByteBuffer? = decoder.getInputBuffer(inIndex)
-                            byteBuffer?.rewind()
+                        if (pendingFrame == null) {
+                            pendingFrame = videoFrameQueue.pop(20L)
+                        }
+                        if (pendingFrame != null) {
+                            val inIndex: Int = decoder.dequeueInputBuffer(DEQUEUE_INPUT_TIMEOUT_US)
+                            if (inIndex >= 0) {
+                                val frame = pendingFrame
+                                pendingFrame = null
+                                val byteBuffer: ByteBuffer? = decoder.getInputBuffer(inIndex)
+                                byteBuffer?.rewind()
 
-                            // Preventing BufferOverflowException
-                            // if (length > byteBuffer.limit()) throw DecoderFatalException("Error")
-
-                            val frame = videoFrameQueue.pop()
-                            if (frame == null) {
-                                Log.d(TAG, "Empty video frame")
-                                // Release input buffer
-                                decoder.queueInputBuffer(inIndex, 0, 0, 0L, 0)
-                            } else {
                                 // Add timestamp for keyframe to calculating latency further.
                                 if ((DEBUG || decoderLatencyRequested) && frame.isKeyframe) {
                                     if (keyframesTimestamps.size > 5) {
@@ -332,7 +328,6 @@ abstract class VideoDecodeThread (
                                     }
                                     val l = System.currentTimeMillis()
                                     keyframesTimestamps[frame.timestampMs] = l
-//                                  Log.d(TAG, "Added $l")
                                 }
                                 // Calculate network latency
                                 networkLatency = if (frame.capturedTimestampMs > -1)
@@ -361,59 +356,41 @@ abstract class VideoDecodeThread (
                                             isH265 = frame.codecType == VideoCodecType.H265
                                         )
                                     } catch (_: Exception) {
-//                                      Log.e(TAG, "Failed to parse width/height from SPS frame. SPS frame seems to be corrupted.", e)
                                         null
                                     }
-//                                  Log.i(TAG, "width/height: ${widthHeightFromStream?.first}x${widthHeightFromStream?.second}")
                                 }
                             }
                         }
 
                         if (exitFlag.get()) break
 
-                        // Kuras seluruh output buffer yang sudah siap tanpa menunda (low-latency drain)
-                        var firstDrainPass = true
+                        // Kuras seluruh output buffer yang sudah siap secara non-blocking (0ms)
                         do {
-                            // Tunggu singkat (5ms) hanya pada pass pertama; pass berikutnya non-blocking (0L)
-                            val timeout = if (firstDrainPass && !frameAlreadyDequeued && firstFrameDecoded) {
-                                DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US
-                            } else {
-                                0L
-                            }
-                            firstDrainPass = false
-                            val outIndex = decoder.dequeueOutputBuffer(bufferInfo, timeout)
+                            val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 0L)
                             when (outIndex) {
                                 // Resolution changed
                                 MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED, MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                                     Log.d(TAG, "Decoder format changed: ${decoder.outputFormat}")
-                                    // Decoder can contain different resolution (it can make downsampling).
-                                    // If resolution successfully obtained from SPS frame, use it.
                                     val widthHeightFromDecoder = getWidthHeight(decoder.outputFormat)
                                     val widthHeight = widthHeightFromStream ?: widthHeightFromDecoder
                                     Log.i(TAG, "Video decoder resolution: ${widthHeightFromDecoder.first}x${widthHeightFromDecoder.second}, stream resolution: ${widthHeightFromStream?.first}x${widthHeightFromStream?.second}")
 
-//                                    val widthHeightFromDecoder = getWidthHeight(decoder.outputFormat)
                                     val rotation = if (decoder.outputFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                                         decoder.outputFormat.getInteger(MediaFormat.KEY_ROTATION)
                                     } else {
-                                        // Some devices like Samsung SM-A505U (Android 11) do not allow
-                                        // video stream rotation on decoding for hardware decoder
                                         Log.w(TAG, "Video stream rotation is not supported by this Android device (${Build.MODEL} - ${Build.DEVICE}, codec: '${decoder.name}')")
                                         0
                                     }
                                     uiHandler.post {
-                                        // Run in UI thread
                                         when (rotation) {
                                             90, 270 -> videoDecoderListener.onVideoDecoderFormatChanged(widthHeight.second, widthHeight.first)
                                             else -> videoDecoderListener.onVideoDecoderFormatChanged(widthHeight.first, widthHeight.second)
                                         }
                                     }
-                                    frameAlreadyDequeued = true
                                 }
                                 // No any frames in queue
                                 MediaCodec.INFO_TRY_AGAIN_LATER -> {
                                     if (DEBUG) Log.d(TAG, "No output from decoder available")
-                                    frameAlreadyDequeued = true
                                 }
                                 // Frame decoded
                                 else -> {
@@ -422,7 +399,6 @@ abstract class VideoDecodeThread (
                                             val ts = bufferInfo.presentationTimeUs
                                             keyframesTimestamps.remove(ts)?.apply {
                                                 decoderLatency = (System.currentTimeMillis() - this).toInt()
-//                                              Log.d(TAG, "Removed $this")
                                             }
                                         }
 
@@ -432,7 +408,6 @@ abstract class VideoDecodeThread (
                                         if (!firstFrameDecoded && render) {
                                             firstFrameDecoded = true
                                         }
-                                        frameAlreadyDequeued = false
                                     } else {
                                         Log.e(TAG, "Obtaining frame failed w/ error code $outIndex")
                                     }
@@ -515,7 +490,7 @@ abstract class VideoDecodeThread (
         internal val TAG: String = VideoDecodeThread::class.java.simpleName
         private const val DEBUG = false
 
-        private val DEQUEUE_INPUT_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(50)
+        private val DEQUEUE_INPUT_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(10)
         private val DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(5)
     }
 

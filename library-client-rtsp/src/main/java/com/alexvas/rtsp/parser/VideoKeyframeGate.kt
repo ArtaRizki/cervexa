@@ -260,7 +260,8 @@ class VideoKeyframeGate(
     companion object {
         private val EMPTY = ByteArray(0)
         const val BURST_LOSS_THRESHOLD = 2
-        const val DEFAULT_MAX_HOLD_MS = 2200L
+        // 0L = selalu tunggu IDR utuh berikutnya agar tidak meloloskan P-frame rusak (anti-pecah)
+        const val DEFAULT_MAX_HOLD_MS = 0L
 
         private fun combine(vararg parts: ByteArray): ByteArray {
             var total = 0

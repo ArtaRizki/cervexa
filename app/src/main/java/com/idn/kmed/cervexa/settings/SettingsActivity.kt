@@ -156,13 +156,15 @@ class SettingsActivity : AppCompatActivity() {
         val options = arrayOf(
             "Otomatis (Rekomendasi)",
             "IjkPlayer (Ultra Low-Latency UDP)",
+            "LibVLC (Ultra Low-Latency UDP)",
             "RTSP Direct (Ultra Low-Latency TCP)",
             "IjkPlayer (Stabil TCP)",
-            "LibVLC (Smart TV & STB)"
+            "LibVLC (Smart TV & STB TCP)"
         )
         val values = arrayOf(
             DeviceTypeDetector.ENGINE_AUTO,
             DeviceTypeDetector.ENGINE_IJK_UDP,
+            DeviceTypeDetector.ENGINE_LIBVLC_UDP,
             DeviceTypeDetector.ENGINE_RTSP_DIRECT,
             DeviceTypeDetector.ENGINE_IJK,
             DeviceTypeDetector.ENGINE_LIBVLC

@@ -22,6 +22,7 @@ object DeviceTypeDetector {
     const val ENGINE_AUTO = "auto"
     const val ENGINE_RTSP_DIRECT = "rtsp_direct"
     const val ENGINE_IJK_UDP = "ijk_udp"
+    const val ENGINE_LIBVLC_UDP = "libvlc_udp"
     const val ENGINE_LIBVLC = "libvlc"
     const val ENGINE_IJK = "ijk"
 
@@ -261,6 +262,7 @@ object DeviceTypeDetector {
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
             ENGINE_RTSP_DIRECT -> ENGINE_RTSP_DIRECT
             ENGINE_IJK_UDP -> ENGINE_IJK_UDP
+            ENGINE_LIBVLC_UDP -> ENGINE_LIBVLC_UDP
             ENGINE_LIBVLC -> ENGINE_LIBVLC
             ENGINE_IJK -> ENGINE_IJK
             else -> if (isTvDevice(context)) ENGINE_LIBVLC else ENGINE_IJK_UDP
@@ -268,10 +270,18 @@ object DeviceTypeDetector {
     }
 
     /**
-     * Menentukan apakah live stream harus memakai engine LibVLC (VideoFragmentTv).
+     * Menentukan apakah live stream harus memakai engine LibVLC (VideoFragmentTv) — baik TCP maupun UDP.
      */
     fun shouldUseLibVlcEngine(context: Context): Boolean {
-        return getEffectiveStreamEngine(context) == ENGINE_LIBVLC
+        val eff = getEffectiveStreamEngine(context)
+        return eff == ENGINE_LIBVLC || eff == ENGINE_LIBVLC_UDP
+    }
+
+    /**
+     * Menentukan apakah LibVLC memakai transport RTSP UDP (Ultra Low-Latency + keep-alive live555).
+     */
+    fun shouldUseLibVlcUdpTransport(context: Context): Boolean {
+        return getEffectiveStreamEngine(context) == ENGINE_LIBVLC_UDP
     }
 
     /**
@@ -295,11 +305,13 @@ object DeviceTypeDetector {
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
             ENGINE_IJK_UDP -> "IjkPlayer (Ultra Low-Latency UDP)"
+            ENGINE_LIBVLC_UDP -> "LibVLC (Ultra Low-Latency UDP)"
             ENGINE_RTSP_DIRECT -> "RTSP Direct (Ultra Low-Latency TCP)"
-            ENGINE_LIBVLC -> "LibVLC (Smart TV & STB)"
+            ENGINE_LIBVLC -> "LibVLC (Smart TV & STB TCP)"
             ENGINE_IJK -> "IjkPlayer (Stabil TCP)"
             else -> when (getEffectiveStreamEngine(context)) {
                 ENGINE_IJK_UDP -> "Otomatis (Aktif: IjkPlayer — Ultra Low-Latency UDP)"
+                ENGINE_LIBVLC_UDP -> "Otomatis (Aktif: LibVLC — Ultra Low-Latency UDP)"
                 ENGINE_RTSP_DIRECT -> "Otomatis (Aktif: RTSP Direct — Ultra Low-Latency TCP)"
                 ENGINE_LIBVLC -> "Otomatis (Aktif: LibVLC — Smart TV / STB)"
                 else -> "Otomatis (Aktif: IjkPlayer — Stabil TCP)"

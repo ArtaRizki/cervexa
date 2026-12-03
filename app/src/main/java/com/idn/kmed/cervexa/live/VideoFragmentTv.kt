@@ -663,19 +663,24 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
         runCatching {
             val useHwDecoder = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
+            val useUdp = DeviceTypeDetector.shouldUseLibVlcUdpTransport(requireContext())
+            // LibVLC UDP: 120ms jitter/RTP reordering + 500KB frame buffer + keep-alive live555 otomatis (anti-disconnect & minim pecah)
+            // LibVLC TCP (Smart TV/STB): pertahankan 0ms cache + TCP yang sudah terbukti stabil di Smart TV
+            val cacheMs = if (useUdp) 120 else 0
+            val frameBufBytes = if (useUdp) 500000 else 100000
             val options = arrayListOf(
-                "--rtsp-tcp",
-                "--network-caching=0",
-                "--live-caching=0",
+                if (useUdp) "--no-rtsp-tcp" else "--rtsp-tcp",
+                "--network-caching=$cacheMs",
+                "--live-caching=$cacheMs",
                 "--file-caching=0",
                 "--clock-jitter=0",
                 "--clock-synchro=0",
-                "--rtsp-frame-buffer-size=100000",
+                "--rtsp-frame-buffer-size=$frameBufBytes",
                 "--no-audio",
                 "--no-stats",
                 "--drop-late-frames",
                 "--skip-frames",
-                "--avcodec-skiploopfilter=4",
+                "--avcodec-skiploopfilter=${if (useUdp) 0 else 4}",
                 "--avcodec-fast"
             )
             if (!useHwDecoder) {
@@ -683,7 +688,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                 options.add("--avcodec-hw=none")
                 options.add("--avcodec-threads=0")
             }
-            Log.i(TAG, "Starting LibVLC stream (useHwDecoder=$useHwDecoder)")
+            Log.i(TAG, "Starting LibVLC stream (useUdp=$useUdp, useHwDecoder=$useHwDecoder, cacheMs=$cacheMs)")
             libVlc = LibVLC(requireContext(), options)
             mediaPlayer = MediaPlayer(libVlc)
 
@@ -705,12 +710,12 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
             val media = Media(libVlc, Uri.parse(finalUrl))
             media.setHWDecoderEnabled(useHwDecoder, false)
-            media.addOption(":rtsp-tcp")
-            media.addOption(":network-caching=0")
-            media.addOption(":live-caching=0")
+            media.addOption(if (useUdp) ":no-rtsp-tcp" else ":rtsp-tcp")
+            media.addOption(":network-caching=$cacheMs")
+            media.addOption(":live-caching=$cacheMs")
             media.addOption(":clock-jitter=0")
             media.addOption(":clock-synchro=0")
-            media.addOption(":rtsp-frame-buffer-size=100000")
+            media.addOption(":rtsp-frame-buffer-size=$frameBufBytes")
             media.addOption(":no-audio")
             if (!useHwDecoder) {
                 media.addOption(":avcodec-hw=none")
@@ -1294,7 +1299,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                 }
                 val wifi = WifiMonitor.getWifiLinkDiagnostic(ctx)
                 val hwFlag = if (DeviceTypeDetector.isHwDecoderEnabled(ctx)) "HW" else "SW"
-                diagView.text = "LibVLC(TCP) | $hwFlag | $res | $wifi"
+                val proto = if (DeviceTypeDetector.shouldUseLibVlcUdpTransport(ctx)) "UDP" else "TCP"
+                diagView.text = "LibVLC($proto) | $hwFlag | $res | $wifi"
                 delay(1000L)
             }
         }

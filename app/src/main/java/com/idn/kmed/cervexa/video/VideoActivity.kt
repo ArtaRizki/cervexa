@@ -18,7 +18,7 @@ class VideoActivity : AppCompatActivity() {
         DeviceTypeDetector.logDeviceInfo(this)
         val isTvDevice = DeviceTypeDetector.isTvDevice(this)
         val effectiveEngine = DeviceTypeDetector.getEffectiveStreamEngine(this)
-        val useLibVlcEngine = effectiveEngine == DeviceTypeDetector.ENGINE_LIBVLC
+        val useLibVlcEngine = DeviceTypeDetector.shouldUseLibVlcEngine(this)
 
         Log.d(
             TAG,

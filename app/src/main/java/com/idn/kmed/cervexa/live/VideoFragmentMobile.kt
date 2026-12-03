@@ -98,6 +98,8 @@ class VideoFragmentMobile : Fragment() {
     private var liveFrameJob: Job? = null
     private var liveResyncJob: Job? = null
     private var liveStreamStartMs: Long = 0L
+    @Volatile
+    private var lastVideoFrameAtMs: Long = 0L
     private var lastSnapshotMs: Long = 0L  // Catat waktu capture terakhir
 
     // ==== Session / Storage ====
@@ -320,8 +322,22 @@ class VideoFragmentMobile : Fragment() {
 
 
         // Ambil TextureView dari layout & terapkan brightness GPU tanpa delay
-        textureView = binding.root.findViewById<android.view.TextureView>(R.id.textureView)?.also {
-            applyHardwareBrightness(it)
+        textureView = binding.root.findViewById<android.view.TextureView>(R.id.textureView)?.also { tv ->
+            applyHardwareBrightness(tv)
+            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                    if (isAdded && isResumed && !isStreamRunning()) {
+                        tv.postDelayed({
+                            if (isAdded && isResumed && !isStreamRunning()) startVlcStream()
+                        }, 100)
+                    }
+                }
+                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
+                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {
+                    lastVideoFrameAtMs = android.os.SystemClock.elapsedRealtime()
+                }
+            }
         }
 
         // Re-center TextureView setiap kali ukuran videoContainer berubah (misal setelah system bar landscape hilang)
@@ -549,19 +565,32 @@ class VideoFragmentMobile : Fragment() {
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "flush_packets", 1L)
                 // UDP = nol buffer kirim TCP kamera (ultra low-latency); TCP = stabil anti-loss
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rtsp_transport", transportMode)
-                setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 0L)
+                if (useIjkUdpTransport) {
+                    // 2 MB OS UDP socket receive buffer (0ms delay tambahan, cegah drop paket saat kamera digeser cepat)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "buffer_size", 2097152L)
+                    // 100ms max_delay + reorder_queue_size=64 agar paket RTP Wi-Fi yang tiba out-of-order disusun ulang (anti-pecah)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 100000L)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reorder_queue_size", 64L)
+                    // Timeout socket I/O 5 detik (FFmpeg 3.4 wajib pakai stimeout & rw_timeout; JANGAN pakai 'timeout' karena memicu RTSP listen mode)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "stimeout", 5000000L)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 5000000L)
+                } else {
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 0L)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "stimeout", 5000000L)
+                }
                 // Deteksi header stream (SPS/PPS) cepat & stabil — analyzeduration dalam mikrodetik (100000us = 100ms)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 32768L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 100000L)
 
                 // ── PLAYER (IjkPlayer internal) ──
-                // max_cached_duration=50ms dengan infbuf=1 agar read_thread terus menguras TCP & buang paket usang
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", 50L)
-                // 512 KB cukup menampung Keyframe H.264 utuh (30-150 KB) tanpa memotong paket
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_buffer_size", 524288L)
+                // UDP pakai batas flush 300ms (tanpa pre-buffering karena packet-buffering=0) agar micro-burst RTP tidak memicu flush mid-GOP (anti-pecah)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", if (useIjkUdpTransport) 300L else 50L)
+                // 1 MB pada UDP / 512 KB pada TCP agar Keyframe H.264 besar saat kamera digeser cepat tidak terpotong
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_buffer_size", if (useIjkUdpTransport) 1048576L else 524288L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 0L)    // MATIKAN pre-buffering
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "infbuf", 1L)              // Drain TCP aktif + trim via max_cached_duration
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 5L)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "infbuf", 1L)              // Drain aktif + trim via max_cached_duration
+                // Pada UDP, framedrop=1 agar tidak membuang frame referensi H.264 (cegah gambar pecah)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", if (useIjkUdpTransport) 1L else 5L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "fast", 1L)
                 // Matikan audio sepenuhnya (tidak ada audio di mikroskop)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "an", 1L)
@@ -586,20 +615,7 @@ class VideoFragmentMobile : Fragment() {
 
             // Attach ke TextureView yang sudah ada di layout XML
             val st = tv.surfaceTexture ?: run {
-                Log.w(TAG, "SurfaceTexture belum tersedia, menunggu...")
-                tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                        tv.surfaceTextureListener = null
-                        if (isAdded) {
-                            tv.postDelayed({
-                                if (isAdded) startVlcStream()
-                            }, 150)
-                        }
-                    }
-                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
-                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
-                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-                }
+                Log.w(TAG, "SurfaceTexture belum tersedia, menunggu callback onSurfaceTextureAvailable...")
                 return
             }
             val surface = android.view.Surface(st)
@@ -653,20 +669,7 @@ class VideoFragmentMobile : Fragment() {
      */
     private fun startRtspDirectStream(tv: android.view.TextureView, rtspUrl: String) {
         val st = tv.surfaceTexture ?: run {
-            Log.w(TAG, "[RTSP-Direct] SurfaceTexture belum tersedia, menunggu...")
-            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                    tv.surfaceTextureListener = null
-                    if (isAdded) {
-                        tv.postDelayed({
-                            if (isAdded) startVlcStream()
-                        }, 100)
-                    }
-                }
-                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
-                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
-                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-            }
+            Log.w(TAG, "[RTSP-Direct] SurfaceTexture belum tersedia, menunggu callback onSurfaceTextureAvailable...")
             return
         }
 
@@ -890,28 +893,50 @@ class VideoFragmentMobile : Fragment() {
     }
 
     /**
-     * Anti-drift halus berbasis playback speed (tanpa reconnect / tanpa layar kedip):
-     * Jika antrean buffer video TCP menumpuk (>120ms / >300ms), percepat playback sementara
-     * hingga kembali ke live edge, lalu kembalikan ke 1.0x.
+     * Watchdog ganda untuk IjkPlayer:
+     * 1. Stale-Frame Auto-Reconnect (UDP & TCP): jika > 4,5 detik tidak ada frame baru di TextureView
+     *    (mis. session timeout RTSP UDP setelah beberapa menit / gangguan Wi-Fi), otomatis reconnect cepat.
+     * 2. Anti-drift halus berbasis playback speed (khusus TCP): percepat sementara bila buffer menumpuk.
      */
     private fun startLiveResyncWatchdog() {
         liveResyncJob?.cancel()
+        lastVideoFrameAtMs = android.os.SystemClock.elapsedRealtime()
         liveResyncJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
             var currentSpeed = 1.0f
             while (isActive) {
                 delay(1500L)
-                val player = ijkPlayer ?: continue
-                if (!isAdded || !player.isPlaying) continue
-                val cachedMs = runCatching { player.videoCachedDuration }.getOrDefault(0L)
-                val targetSpeed = when {
-                    cachedMs > 300L -> 1.25f
-                    cachedMs > 120L -> 1.10f
-                    else -> 1.0f
+                if (!isAdded || !isResumed) continue
+                val now = android.os.SystemClock.elapsedRealtime()
+                val elapsedSinceStart = now - liveStreamStartMs
+                val staleMs = now - maxOf(lastVideoFrameAtMs, liveStreamStartMs)
+
+                // Deteksi stream berhenti / unconnection diam-diam pada RTSP UDP/TCP
+                if (elapsedSinceStart > 6000L && staleMs > 4500L && !record.get()) {
+                    Log.w(TAG, "[Stale-Watchdog] Tidak ada frame baru selama ${staleMs}ms -> auto-reconnect")
+                    withContext(Dispatchers.Main) {
+                        if (isAdded && isResumed) {
+                            binding.tvStatusImage?.text = "Menghubungkan ulang..."
+                            scheduleStreamRetry()
+                        }
+                    }
+                    break
                 }
-                if (targetSpeed != currentSpeed) {
-                    currentSpeed = targetSpeed
-                    runCatching { player.setSpeed(targetSpeed) }
-                    Log.d(TAG, "[Anti-Drift] cached=${cachedMs}ms -> speed=${targetSpeed}x")
+
+                // Speed catch-up hanya untuk TCP (UDP tidak butuh manipulasi playback speed)
+                if (!useIjkUdpTransport) {
+                    val player = ijkPlayer ?: continue
+                    if (!player.isPlaying) continue
+                    val cachedMs = runCatching { player.videoCachedDuration }.getOrDefault(0L)
+                    val targetSpeed = when {
+                        cachedMs > 300L -> 1.25f
+                        cachedMs > 120L -> 1.10f
+                        else -> 1.0f
+                    }
+                    if (targetSpeed != currentSpeed) {
+                        currentSpeed = targetSpeed
+                        runCatching { player.setSpeed(targetSpeed) }
+                        Log.d(TAG, "[Anti-Drift] cached=${cachedMs}ms -> speed=${targetSpeed}x")
+                    }
                 }
             }
         }

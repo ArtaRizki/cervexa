@@ -13,6 +13,8 @@ import com.alexvas.rtsp.parser.RtpH264Parser;
 import com.alexvas.rtsp.parser.RtpH265Parser;
 import com.alexvas.rtsp.parser.RtpHeaderParser;
 import com.alexvas.rtsp.parser.RtpParser;
+import com.alexvas.rtsp.parser.UdpRtpReorderBuffer;
+import com.alexvas.rtsp.parser.VideoKeyframeGate;
 import com.alexvas.utils.NetUtils;
 import com.alexvas.utils.VideoCodecUtils;
 
@@ -22,7 +24,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Serial;
 import java.math.BigInteger;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -30,6 +35,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 //OPTIONS rtsp://10.0.1.145:88/videoSub RTSP/1.0
 //CSeq: 1
@@ -250,10 +256,21 @@ public class RtspClient {
     private final boolean requestVideo;
     private final boolean requestAudio;
     private final boolean requestApplication;
+    private final boolean useUdp;
     private final boolean debug;
     private final @Nullable String username;
     private final @Nullable String password;
     private final @Nullable String userAgent;
+    private final AtomicLong udpDroppedPackets = new AtomicLong(0L);
+    private final AtomicLong udpSuppressedFrames = new AtomicLong(0L);
+
+    public long getUdpDroppedPackets() {
+        return udpDroppedPackets.get();
+    }
+
+    public long getUdpSuppressedFrames() {
+        return udpSuppressedFrames.get();
+    }
 
     private RtspClient(@NonNull RtspClient.Builder builder) {
         rtspSocket = builder.rtspSocket;
@@ -264,6 +281,7 @@ public class RtspClient {
         requestVideo = builder.requestVideo;
         requestAudio = builder.requestAudio;
         requestApplication = builder.requestApplication;
+        useUdp = builder.useUdp;
         username = builder.username;
         password = builder.password;
         debug = builder.debug;
@@ -420,6 +438,9 @@ public class RtspClient {
 // Session: Mzk5MzY2MzUwMTg3NTc2Mzc5NQ;timeout=30
             String session = null;
             int sessionTimeout = 0;
+            DatagramSocket videoRtpSocket = null;
+            DatagramSocket videoRtcpSocket = null;
+            try {
             for (int i = 0; i < 3; i++) {
                 // 0 - video track, 1 - audio track, 2 - application track
                 checkExitFlag(exitFlag);
@@ -443,14 +464,30 @@ public class RtspClient {
                                 uriRtspSetup,
                                 digestRealmNonce.first,
                                 digestRealmNonce.second);
-                    sendSetupCommand(
-                            outputStream,
-                            uriRtspSetup,
-                            cSeq.addAndGet(1),
-                            userAgent,
-                            authToken,
-                            session,
-                            (i == 0 ? "0-1" /*video*/ : "2-3" /*audio*/));
+                    if (useUdp && i == 0) {
+                        DatagramSocket[] pair = openEvenOddUdpPair();
+                        videoRtpSocket = pair[0];
+                        videoRtcpSocket = pair[1];
+                        String transportHeader = "RTP/AVP/UDP;unicast;client_port="
+                                + videoRtpSocket.getLocalPort() + "-" + videoRtcpSocket.getLocalPort();
+                        sendSetupCommandWithTransport(
+                                outputStream,
+                                uriRtspSetup,
+                                cSeq.addAndGet(1),
+                                userAgent,
+                                authToken,
+                                session,
+                                transportHeader);
+                    } else {
+                        sendSetupCommand(
+                                outputStream,
+                                uriRtspSetup,
+                                cSeq.addAndGet(1),
+                                userAgent,
+                                authToken,
+                                session,
+                                (i == 0 ? "0-1" /*video*/ : "2-3" /*audio*/));
+                    }
                     status = readResponseStatusCode(inputStream);
                     if (DEBUG)
                         Log.i(TAG, "SETUP status: " + status);
@@ -528,10 +565,16 @@ public class RtspClient {
                         if (hasCapability(RTSP_CAPABILITY_GET_PARAMETER, capabilities))
                             sendGetParameterCommand(outputStream, uriRtsp, cSeq.addAndGet(1), userAgent, sessionFinal, authTokenFinal);
                         else
-                            sendOptionsCommand(outputStream, uriRtsp, cSeq.addAndGet(1), userAgent, authTokenFinal);
+                            sendSimpleCommand("OPTIONS", outputStream, uriRtsp, cSeq.addAndGet(1), userAgent, sessionFinal, authTokenFinal);
 
-                        // Do not read response right now, since it may contain unread RTP frames.
-                        // RtpHeader.searchForNextRtpHeader will handle that.
+                        // In UDP mode, drain RTSP control socket response non-blockingly so TCP buffer stays empty.
+                        if (useUdp) {
+                            byte[] drain = new byte[1024];
+                            while (inputStream.available() > 0) {
+                                int n = inputStream.read(drain, 0, Math.min(drain.length, inputStream.available()));
+                                if (n <= 0) break;
+                            }
+                        }
                     } catch (IOException e) {
                         e.printStackTrace();
                     }
@@ -539,24 +582,50 @@ public class RtspClient {
 
                 // Blocking call unless exitFlag set to true, thread.interrupt() called or connection closed.
                 try {
-                    readRtpData(
-                            inputStream,
-                            sdpInfo,
-                            exitFlag,
-                            listener,
-                            sessionTimeout / 2 * 1000,
-                            keepAliveListener);
+                    if (useUdp && videoRtpSocket != null) {
+                        int udpKeepAliveMs = sessionTimeout > 0
+                                ? Math.max(10_000, Math.min(sessionTimeout * 500, 25_000))
+                                : 25_000;
+                        readRtpDataUdp(
+                                videoRtpSocket,
+                                sdpInfo,
+                                exitFlag,
+                                listener,
+                                udpKeepAliveMs,
+                                keepAliveListener,
+                                udpDroppedPackets,
+                                udpSuppressedFrames);
+                    } else {
+                        readRtpData(
+                                inputStream,
+                                sdpInfo,
+                                exitFlag,
+                                listener,
+                                sessionTimeout / 2 * 1000,
+                                keepAliveListener);
+                    }
                 } finally {
                     // Cleanup resources on server side
                     if (hasCapability(RTSP_CAPABILITY_TEARDOWN, capabilities)) {
-                        if (digestRealmNonce != null)
-                            authToken = getDigestAuthHeader(username, password, "TEARDOWN", uriRtsp, digestRealmNonce.first, digestRealmNonce.second);
-                        sendTeardownCommand(outputStream, uriRtsp, cSeq.addAndGet(1), userAgent, authToken, sessionFinal);
+                        try {
+                            if (digestRealmNonce != null)
+                                authToken = getDigestAuthHeader(username, password, "TEARDOWN", uriRtsp, digestRealmNonce.first, digestRealmNonce.second);
+                            sendTeardownCommand(outputStream, uriRtsp, cSeq.addAndGet(1), userAgent, authToken, sessionFinal);
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
 
             } else {
                 listener.onRtspFailed("No tracks found. RTSP server issue.");
+            }
+            } finally {
+                if (videoRtpSocket != null) {
+                    try { videoRtpSocket.close(); } catch (Exception ignored) {}
+                }
+                if (videoRtcpSocket != null) {
+                    try { videoRtcpSocket.close(); } catch (Exception ignored) {}
+                }
             }
 
             listener.onRtspDisconnecting();
@@ -769,6 +838,135 @@ public class RtspClient {
         }
     }
 
+    /**
+     * Allocates an even/odd local UDP socket pair (RFC 3550: even=RTP, odd=RTCP) with a 2 MB OS receive buffer.
+     */
+    @NonNull
+    private static DatagramSocket[] openEvenOddUdpPair() throws IOException {
+        int baseStart = 40000 + (((int) (System.nanoTime() & 0x1FFF)) * 2);
+        for (int attempt = 0; attempt < 32; attempt++) {
+            int evenPort = baseStart + (attempt * 2);
+            if (evenPort >= 65000) evenPort = 40000 + (attempt * 2);
+            DatagramSocket rtp = null;
+            DatagramSocket rtcp = null;
+            try {
+                rtp = new DatagramSocket(evenPort);
+                rtcp = new DatagramSocket(evenPort + 1);
+                rtp.setReceiveBufferSize(2 * 1024 * 1024);
+                rtp.setSoTimeout(500);
+                return new DatagramSocket[]{rtp, rtcp};
+            } catch (IOException e) {
+                if (rtp != null) try { rtp.close(); } catch (Exception ignored) {}
+                if (rtcp != null) try { rtcp.close(); } catch (Exception ignored) {}
+            }
+        }
+        DatagramSocket rtp = new DatagramSocket(0);
+        rtp.setReceiveBufferSize(2 * 1024 * 1024);
+        rtp.setSoTimeout(500);
+        DatagramSocket rtcp = new DatagramSocket(0);
+        return new DatagramSocket[]{rtp, rtcp};
+    }
+
+    /**
+     * Reads video RTP packets over UDP with a tiny 20ms reorder buffer + strict Keyframe Gate.
+     * Any lost RTP packet discards incomplete/dependent P-frames until a clean IDR keyframe arrives,
+     * eliminating H.264 gray/pink macroblock corruption while keeping ultra low latency.
+     */
+    private static void readRtpDataUdp(
+            @NonNull DatagramSocket rtpSocket,
+            @NonNull SdpInfo sdpInfo,
+            @NonNull AtomicBoolean exitFlag,
+            @NonNull RtspClientListener listener,
+            int keepAliveTimeoutMs,
+            @NonNull RtspClientKeepAliveListener keepAliveListener,
+            @NonNull AtomicLong droppedPacketsCounter,
+            @NonNull AtomicLong suppressedFramesCounter)
+    throws IOException {
+        final boolean isH265 = sdpInfo.videoTrack != null && sdpInfo.videoTrack.videoCodec == VIDEO_CODEC_H265;
+        final RtpParser videoParser = isH265 ? new RtpH265Parser() : new RtpH264Parser();
+        final UdpRtpReorderBuffer reorderBuffer = new UdpRtpReorderBuffer(12, 20L);
+        final VideoKeyframeGate keyframeGate = new VideoKeyframeGate(
+                sdpInfo.videoTrack != null ? sdpInfo.videoTrack.sps : null,
+                sdpInfo.videoTrack != null ? sdpInfo.videoTrack.pps : null,
+                sdpInfo.videoTrack != null ? sdpInfo.videoTrack.vps : null
+        );
+        final UdpRtpReorderBuffer.DeliveryCallback deliveryCallback = new UdpRtpReorderBuffer.DeliveryCallback() {
+            @Override
+            public void onSequenceGap(int droppedCount) {
+                droppedPacketsCounter.addAndGet(droppedCount);
+                videoParser.reset();
+                keyframeGate.onPacketLoss();
+            }
+
+            @Override
+            public void onPacketReady(@NonNull UdpRtpReorderBuffer.BufferedRtpPacket pkt) {
+                byte[] nalUnit = videoParser.processRtpPacketAndGetNalUnit(
+                        pkt.payload,
+                        pkt.payloadLength,
+                        pkt.header.marker == 1
+                );
+                if (nalUnit != null) {
+                    byte[] cleanNal = keyframeGate.processNalUnit(nalUnit, isH265);
+                    suppressedFramesCounter.set(keyframeGate.getSuppressedFramesCount());
+                    if (cleanNal != null) {
+                        listener.onRtspVideoNalUnitReceived(
+                                cleanNal,
+                                0,
+                                cleanNal.length,
+                                pkt.header.getTimestampMsec()
+                        );
+                    }
+                }
+            }
+        };
+
+        final byte[] datagramBuf = new byte[65536];
+        final DatagramPacket dp = new DatagramPacket(datagramBuf, datagramBuf.length);
+        long keepAliveSentMs = System.currentTimeMillis();
+        long lastPacketReceivedMs = keepAliveSentMs;
+        final long staleTimeoutMs = 4500L;
+
+        while (!exitFlag.get()) {
+            long nowMs = System.currentTimeMillis();
+            if (keepAliveTimeoutMs > 0 && nowMs - keepAliveSentMs >= keepAliveTimeoutMs) {
+                keepAliveSentMs = nowMs;
+                keepAliveListener.onRtspKeepAliveRequested();
+            }
+
+            dp.setLength(datagramBuf.length);
+            try {
+                rtpSocket.receive(dp);
+            } catch (SocketTimeoutException timeout) {
+                long checkMs = System.currentTimeMillis();
+                reorderBuffer.flushExpiredIfNeeded(checkMs, deliveryCallback);
+                if (checkMs - lastPacketReceivedMs >= staleTimeoutMs) {
+                    throw new SocketTimeoutException("No UDP RTP packets received for " + staleTimeoutMs + "ms");
+                }
+                continue;
+            }
+
+            long arrivalMs = System.currentTimeMillis();
+            lastPacketReceivedMs = arrivalMs;
+
+            int packetLen = dp.getLength();
+            RtpHeaderParser.RtpHeader header = RtpHeaderParser.parseUdpPacket(datagramBuf, packetLen);
+            if (header == null) {
+                continue;
+            }
+
+            if (sdpInfo.videoTrack != null && header.payloadType == sdpInfo.videoTrack.payloadType) {
+                byte[] payloadCopy = Arrays.copyOfRange(
+                        datagramBuf,
+                        header.payloadOffset,
+                        header.payloadOffset + header.payloadSize
+                );
+                UdpRtpReorderBuffer.BufferedRtpPacket buffered =
+                        new UdpRtpReorderBuffer.BufferedRtpPacket(header, payloadCopy, payloadCopy.length, arrivalMs);
+                reorderBuffer.push(buffered, deliveryCallback);
+            }
+        }
+    }
+
     private static void sendSimpleCommand(
             @NonNull String command,
             @NonNull OutputStream outputStream,
@@ -862,9 +1060,28 @@ public class RtspClient {
             @Nullable String session,
             @NonNull String interleaved)
     throws IOException {
-        if (DEBUG) Log.v(TAG, "sendSetupCommand(request=\"" + request + "\", cSeq=" + cSeq + ")");
+        sendSetupCommandWithTransport(
+                outputStream,
+                request,
+                cSeq,
+                userAgent,
+                authToken,
+                session,
+                "RTP/AVP/TCP;unicast;interleaved=" + interleaved);
+    }
+
+    private static void sendSetupCommandWithTransport(
+            @NonNull OutputStream outputStream,
+            @NonNull String request,
+            int cSeq,
+            @Nullable String userAgent,
+            @Nullable String authToken,
+            @Nullable String session,
+            @NonNull String transportHeader)
+    throws IOException {
+        if (DEBUG) Log.v(TAG, "sendSetupCommandWithTransport(request=\"" + request + "\", transport=\"" + transportHeader + "\", cSeq=" + cSeq + ")");
         outputStream.write(("SETUP " + request + " RTSP/1.0" + CRLF).getBytes());
-        outputStream.write(("Transport: RTP/AVP/TCP;unicast;interleaved=" + interleaved + CRLF).getBytes());
+        outputStream.write(("Transport: " + transportHeader + CRLF).getBytes());
         if (authToken != null)
             outputStream.write(("Authorization: " + authToken + CRLF).getBytes());
         outputStream.write(("CSeq: " + cSeq + CRLF).getBytes());
@@ -1580,6 +1797,7 @@ public class RtspClient {
         private boolean requestVideo = true;
         private boolean requestAudio = true;
         private boolean requestApplication = true;
+        private boolean useUdp = false;
         private boolean debug = false;
         private @Nullable String username = null;
         private @Nullable String password = null;
@@ -1636,6 +1854,12 @@ public class RtspClient {
         @NonNull
         public Builder requestApplication(boolean requestApplication) {
             this.requestApplication = requestApplication;
+            return this;
+        }
+
+        @NonNull
+        public Builder useUdp(boolean useUdp) {
+            this.useUdp = useUdp;
             return this;
         }
 

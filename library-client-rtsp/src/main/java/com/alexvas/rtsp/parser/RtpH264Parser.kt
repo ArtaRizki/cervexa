@@ -8,9 +8,10 @@ class RtpH264Parser: RtpParser() {
 
     override fun processRtpPacketAndGetNalUnit(data: ByteArray, length: Int, marker: Boolean): ByteArray? {
         if (DEBUG) Log.v(TAG, "processRtpPacketAndGetNalUnit(data.size=${data.size}, length=$length, marker=$marker)")
+        if (length <= 0 || length > data.size) return null
 
         val nalType = (data[0].toInt() and 0x1F).toByte()
-        val packFlag = data[1].toInt() and 0xC0
+        val packFlag = if (length > 1) data[1].toInt() and 0xC0 else 0
         var nalUnit: ByteArray? = null
 
         if (DEBUG)
@@ -26,6 +27,7 @@ class RtpH264Parser: RtpParser() {
             }
 
             VideoCodecUtils.NAL_FU_A -> {
+                if (length < 2) return null
                 when (packFlag) {
                     0x80 -> {
                         addStartFragmentedPacket(data, length)
@@ -72,10 +74,11 @@ class RtpH264Parser: RtpParser() {
 
     private fun addMiddleFragmentedPacket(data: ByteArray, length: Int) {
         if (DEBUG) Log.v(TAG, "addMiddleFragmentedPacket(data.size=${data.size}, length=$length)")
+        if (fragmentedBuffer[0] == null) return
         fragmentedPackets++
         if (fragmentedPackets >= fragmentedBuffer.size) {
             Log.e(TAG, "Too many middle packets. No NAL FU_A end packet received. Skipped RTP packet.")
-            fragmentedBuffer[0] = null
+            clearFragmentedBuffer()
         } else {
             fragmentedBufferLength += length - 2
             fragmentedBuffer[fragmentedPackets] = ByteArray(length - 2)
@@ -88,7 +91,7 @@ class RtpH264Parser: RtpParser() {
         var nalUnit: ByteArray? = null
         var tmpLen: Int
         if (fragmentedBuffer[0] == null) {
-            Log.e(TAG, "No NAL FU_A start packet received. Skipped RTP packet.")
+            if (DEBUG) Log.e(TAG, "No NAL FU_A start packet received. Skipped RTP packet.")
         } else {
             nalUnit = ByteArray(fragmentedBufferLength + length + 2)
             writeNalPrefix0001(nalUnit)
@@ -116,9 +119,12 @@ class RtpH264Parser: RtpParser() {
 
     private fun clearFragmentedBuffer() {
         if (DEBUG) Log.v(TAG, "clearFragmentedBuffer()")
-        for (i in 0 until fragmentedPackets + 1) {
+        val count = minOf(fragmentedPackets + 1, fragmentedBuffer.size)
+        for (i in 0 until count) {
             fragmentedBuffer[i] = null
         }
+        fragmentedPackets = 0
+        fragmentedBufferLength = 0
     }
 
     companion object {

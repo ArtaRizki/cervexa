@@ -80,6 +80,7 @@ class VideoFragmentMobile : Fragment() {
     private var ijkPlayer: IjkMediaPlayer? = null
     private var rtspProcessor: RtspProcessor? = null
     private var useRtspDirectEngine: Boolean = false
+    private var useRtspDirectUdpTransport: Boolean = false
     private var useIjkUdpTransport: Boolean = false
     private var rtspDirectFallbackUsed: Boolean = false
     private var rtspDirectFailCount: Int = 0
@@ -239,6 +240,7 @@ class VideoFragmentMobile : Fragment() {
         loadSavedColorCalibration(requireContext())
         showAppTimestamp = StorageUtils.isAppTimestampEnabled(requireContext())
         useRtspDirectEngine = DeviceTypeDetector.shouldUseRtspDirectEngine(requireContext())
+        useRtspDirectUdpTransport = DeviceTypeDetector.shouldUseRtspDirectUdpTransport(requireContext())
         useIjkUdpTransport = DeviceTypeDetector.shouldUseIjkUdpTransport(requireContext())
         if (useRtspDirectEngine) {
             runCatching { MediaCodecHelper.initialize(requireContext().applicationContext, "") }
@@ -561,16 +563,22 @@ class VideoFragmentMobile : Fragment() {
                 IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_WARN)
 
                 // ── FORMAT (FFmpeg demuxer) ──
-                setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "fflags", "nobuffer")
+                // Blokir track audio PCM mentah (264_pcm_rt) sejak RTSP SETUP agar bandwidth & TX queue Wi-Fi kamera fokus 100% untuk video
+                setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "allowed_media_types", "video")
+                setOption(
+                    IjkMediaPlayer.OPT_CATEGORY_FORMAT,
+                    "fflags",
+                    if (useIjkUdpTransport) "nobuffer+discardcorrupt" else "nobuffer"
+                )
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "flush_packets", 1L)
                 // UDP = nol buffer kirim TCP kamera (ultra low-latency); TCP = stabil anti-loss
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rtsp_transport", transportMode)
                 if (useIjkUdpTransport) {
                     // 2 MB OS UDP socket receive buffer (0ms delay tambahan, cegah drop paket saat kamera digeser cepat)
                     setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "buffer_size", 2097152L)
-                    // 100ms max_delay + reorder_queue_size=64 agar paket RTP Wi-Fi yang tiba out-of-order disusun ulang (anti-pecah)
-                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 100000L)
-                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reorder_queue_size", 64L)
+                    // 15ms max_delay + reorder_queue_size=8 agar paket out-of-order Wi-Fi disusun tanpa sempat berhenti/menumpuk delay saat 1 paket hilang
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "max_delay", 15000L)
+                    setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reorder_queue_size", 8L)
                     // Timeout socket I/O 5 detik (FFmpeg 3.4 wajib pakai stimeout & rw_timeout; JANGAN pakai 'timeout' karena memicu RTSP listen mode)
                     setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "stimeout", 5000000L)
                     setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 5000000L)
@@ -583,14 +591,15 @@ class VideoFragmentMobile : Fragment() {
                 setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 100000L)
 
                 // ── PLAYER (IjkPlayer internal) ──
-                // UDP pakai batas flush 300ms (tanpa pre-buffering karena packet-buffering=0) agar micro-burst RTP tidak memicu flush mid-GOP (anti-pecah)
-                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", if (useIjkUdpTransport) 300L else 50L)
+                // Batas flush ketat (80ms UDP / 50ms TCP) dengan packet-buffering=0 agar tidak langsung delay setelah gangguan Wi-Fi singkat
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_cached_duration", if (useIjkUdpTransport) 80L else 50L)
                 // 1 MB pada UDP / 512 KB pada TCP agar Keyframe H.264 besar saat kamera digeser cepat tidak terpotong
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max_buffer_size", if (useIjkUdpTransport) 1048576L else 524288L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 0L)    // MATIKAN pre-buffering
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "infbuf", 1L)              // Drain aktif + trim via max_cached_duration
                 // Pada UDP, framedrop=1 agar tidak membuang frame referensi H.264 (cegah gambar pecah)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", if (useIjkUdpTransport) 1L else 5L)
+                setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "sync-av-start", 0L)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "fast", 1L)
                 // Matikan audio sepenuhnya (tidak ada audio di mikroskop)
                 setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "an", 1L)
@@ -681,7 +690,7 @@ class VideoFragmentMobile : Fragment() {
             videoSurface?.release()
             videoSurface = surface
 
-            Log.i(TAG, "[RTSP-Direct] Starting direct MediaCodec stream (useHw=$useHw, url=$rtspUrl)")
+            Log.i(TAG, "[RTSP-Direct] Starting direct MediaCodec stream (udp=$useRtspDirectUdpTransport, useHw=$useHw, url=$rtspUrl)")
 
             val processor = RtspProcessor { videoMimeType, videoRotation, videoFrameQueue, videoDecoderListener, videoDecoderType ->
                 VideoDecoderSurfaceThread(
@@ -695,6 +704,7 @@ class VideoFragmentMobile : Fragment() {
                     videoDecoderType = videoDecoderType
                 )
             }.apply {
+                useUdpTransport = useRtspDirectUdpTransport
                 videoDecoderType = if (useHw) {
                     VideoDecodeThread.DecoderType.HARDWARE
                 } else {
@@ -757,8 +767,9 @@ class VideoFragmentMobile : Fragment() {
                             if (!isAdded || rtspProcessor == null) return@runOnUiThread
                             rtspDirectFailCount++
                             if (rtspDirectFailCount >= 3) {
-                                Log.w(TAG, "[RTSP-Direct] 3x gagal, fallback otomatis ke IjkPlayer (TCP)")
+                                Log.w(TAG, "[RTSP-Direct] 3x gagal, fallback otomatis ke IjkPlayer (udp=$useRtspDirectUdpTransport)")
                                 useRtspDirectEngine = false
+                                useIjkUdpTransport = useRtspDirectUdpTransport
                                 rtspDirectFallbackUsed = true
                                 binding.tvStatusImage?.text = "Beralih ke IjkPlayer..."
                             } else {
@@ -786,6 +797,8 @@ class VideoFragmentMobile : Fragment() {
             rtspDirectFailCount++
             if (rtspDirectFailCount >= 3) {
                 useRtspDirectEngine = false
+                useIjkUdpTransport = useRtspDirectUdpTransport
+                rtspDirectFallbackUsed = true
             }
             binding.pbLoadingImage.visibility = View.GONE
             scheduleStreamRetry()
@@ -1452,7 +1465,9 @@ class VideoFragmentMobile : Fragment() {
                     val codecShort = st?.videoDecoderName?.substringAfterLast('.')?.take(14) ?: hwFlag
                     val decType = if (st?.videoDecoderType == VideoDecodeThread.DecoderType.SOFTWARE) "SW" else "HW"
                     val decMs = st?.videoDecoderLatencyMsec?.takeIf { it >= 0 }?.let { "${it}ms" } ?: "-"
-                    "RTSP-Direct(TCP) | $codecShort($decType) | Q:${proc.videoQueueSize}/${proc.videoQueueCapacity} | Dec:$decMs | $res | $wifi"
+                    val proto = if (useRtspDirectUdpTransport) "UDP" else "TCP"
+                    val udpExtra = if (useRtspDirectUdpTransport) " | Loss:${proc.udpDroppedPackets} Gate:${proc.udpSuppressedFrames}" else ""
+                    "RTSP-Direct($proto) | $codecShort($decType) | Q:${proc.videoQueueSize}/${proc.videoQueueCapacity}$udpExtra | Dec:$decMs | $res | $wifi"
                 } else {
                     val proto = if (useIjkUdpTransport) "UDP" else "TCP"
                     val fb = if (rtspDirectFallbackUsed) "[FB]" else ""

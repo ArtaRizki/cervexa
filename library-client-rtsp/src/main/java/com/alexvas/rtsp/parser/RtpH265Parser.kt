@@ -69,10 +69,11 @@ class RtpH265Parser: RtpParser() {
 
     private fun addMiddleFragmentedPacket(data: ByteArray, length: Int) {
         if (DEBUG) Log.v(TAG, "addMiddleFragmentedPacket(data.size=${data.size}, length=$length)")
+        if (fragmentedBuffer[0] == null || length < 3) return
         fragmentedPackets++
         if (fragmentedPackets >= fragmentedBuffer.size) {
             Log.e(TAG, "Too many middle packets. No RTP_PACKET_TYPE_FU end packet received. Skipped RTP packet.")
-            fragmentedBuffer[0] = null
+            clearFragmentedBuffer()
         } else {
             fragmentedBufferLength += length - 3
             fragmentedBuffer[fragmentedPackets] = ByteArray(length - 3).apply {
@@ -85,7 +86,7 @@ class RtpH265Parser: RtpParser() {
         if (DEBUG) Log.v(TAG, "addEndFragmentedPacketAndCombine(data.size=${data.size}, length=$length)")
         var nalUnit: ByteArray? = null
         if (fragmentedBuffer[0] == null) {
-            Log.e(TAG, "No NAL FU_A start packet received. Skipped RTP packet.")
+            if (DEBUG) Log.e(TAG, "No NAL FU_A start packet received. Skipped RTP packet.")
         } else {
             nalUnit = ByteArray(fragmentedBufferLength + length + 3)
             writeNalPrefix0001(nalUnit)
@@ -113,9 +114,12 @@ class RtpH265Parser: RtpParser() {
 
     private fun clearFragmentedBuffer() {
         if (DEBUG) Log.v(TAG, "clearFragmentedBuffer()")
-        for (i in 0 until fragmentedPackets + 1) {
+        val count = minOf(fragmentedPackets + 1, fragmentedBuffer.size)
+        for (i in 0 until count) {
             fragmentedBuffer[i] = null
         }
+        fragmentedPackets = 0
+        fragmentedBufferLength = 0
     }
 
     companion object {

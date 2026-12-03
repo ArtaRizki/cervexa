@@ -155,6 +155,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun showStreamEnginePicker() {
         val options = arrayOf(
             "Otomatis (Rekomendasi)",
+            "RTSP Direct (UDP Anti-Pecah)",
             "IjkPlayer (Ultra Low-Latency UDP)",
             "LibVLC (Ultra Low-Latency UDP)",
             "RTSP Direct (Ultra Low-Latency TCP)",
@@ -163,6 +164,7 @@ class SettingsActivity : AppCompatActivity() {
         )
         val values = arrayOf(
             DeviceTypeDetector.ENGINE_AUTO,
+            DeviceTypeDetector.ENGINE_RTSP_DIRECT_UDP,
             DeviceTypeDetector.ENGINE_IJK_UDP,
             DeviceTypeDetector.ENGINE_LIBVLC_UDP,
             DeviceTypeDetector.ENGINE_RTSP_DIRECT,

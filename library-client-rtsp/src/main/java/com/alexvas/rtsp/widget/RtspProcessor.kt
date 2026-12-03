@@ -52,8 +52,18 @@ class RtspProcessor(
     private var requestAudio = true
     private var requestApplication = false
     private var rtspThread: RtspThread? = null
+    @Volatile
+    private var activeRtspClient: RtspClient? = null
     private var videoFrameQueue = VideoFrameQueue(15)
     private var audioFrameQueue = AudioFrameQueue(10)
+
+    var useUdpTransport: Boolean = false
+
+    val udpDroppedPackets: Long
+        get() = activeRtspClient?.udpDroppedPackets ?: 0L
+
+    val udpSuppressedFrames: Long
+        get() = activeRtspClient?.udpSuppressedFrames ?: 0L
 
     val videoQueueSize: Int
         get() = videoFrameQueue.size
@@ -354,15 +364,18 @@ class RtspProcessor(
                     .requestVideo(requestVideo)
                     .requestAudio(requestAudio)
                     .requestApplication(requestApplication)
+                    .useUdp(useUdpTransport)
                     .withDebug(debug)
                     .withUserAgent(userAgent)
                     .withCredentials(username, password)
                     .build()
+                activeRtspClient = rtspClient
                 rtspClient.execute()
             } catch (e: Exception) {
                 e.printStackTrace()
                 uiHandler.post { proxyClientListener.onRtspFailed(e.message) }
             } finally {
+                activeRtspClient = null
                 NetUtils.closeSocket(socket)
             }
             onRtspClientStopped()

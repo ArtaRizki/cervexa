@@ -1,0 +1,180 @@
+package com.idn.kmed.cervexa
+
+import com.alexvas.rtsp.parser.RtpH264Parser
+import com.alexvas.rtsp.parser.RtpHeaderParser
+import com.alexvas.rtsp.parser.UdpRtpReorderBuffer
+import com.alexvas.rtsp.parser.VideoKeyframeGate
+import com.alexvas.utils.VideoCodecUtils
+import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+
+class UdpRtspKeyframeGateTest : StringSpec({
+
+    fun makeRtpPacket(
+        seq: Int,
+        payload: ByteArray,
+        marker: Boolean = false,
+        payloadType: Int = 96,
+        csrcCount: Int = 0,
+        extensionWords: Int? = null,
+        paddingBytes: Int = 0
+    ): ByteArray {
+        val extBytes = if (extensionWords != null) 4 + extensionWords * 4 else 0
+        val total = 12 + csrcCount * 4 + extBytes + payload.size + paddingBytes
+        val buf = ByteArray(total)
+        val pBit = if (paddingBytes > 0) 0x20 else 0
+        val xBit = if (extensionWords != null) 0x10 else 0
+        buf[0] = (0x80 or pBit or xBit or (csrcCount and 0x0F)).toByte()
+        buf[1] = ((if (marker) 0x80 else 0) or (payloadType and 0x7F)).toByte()
+        buf[2] = ((seq shr 8) and 0xFF).toByte()
+        buf[3] = (seq and 0xFF).toByte()
+        buf[7] = 90 // timestamp
+        var offset = 12 + csrcCount * 4
+        if (extensionWords != null) {
+            buf[offset] = 0xBE.toByte()
+            buf[offset + 1] = 0xDE.toByte()
+            buf[offset + 2] = ((extensionWords shr 8) and 0xFF).toByte()
+            buf[offset + 3] = (extensionWords and 0xFF).toByte()
+            offset += 4 + extensionWords * 4
+        }
+        System.arraycopy(payload, 0, buf, offset, payload.size)
+        if (paddingBytes > 0) {
+            buf[total - 1] = paddingBytes.toByte()
+        }
+        return buf
+    }
+
+    fun makeBuffered(seq: Int, payload: ByteArray, arrivalMs: Long, marker: Boolean = false): UdpRtpReorderBuffer.BufferedRtpPacket {
+        val raw = makeRtpPacket(seq = seq, payload = payload, marker = marker)
+        val hdr = RtpHeaderParser.parseUdpPacket(raw, raw.size)!!
+        return UdpRtpReorderBuffer.BufferedRtpPacket(hdr, payload, payload.size, arrivalMs)
+    }
+
+    "RtpHeaderParser.parseUdpPacket parses standard, CSRC, extension, and padding packets" {
+        val payload = byteArrayOf(0x65, 0x11, 0x22, 0x33)
+        val raw = makeRtpPacket(
+            seq = 0xABCD,
+            payload = payload,
+            marker = true,
+            payloadType = 96,
+            csrcCount = 1,
+            extensionWords = 2,
+            paddingBytes = 4
+        )
+        val hdr = RtpHeaderParser.parseUdpPacket(raw, raw.size)
+        hdr.shouldNotBeNull()
+        hdr.version shouldBe 2
+        hdr.cc shouldBe 1
+        hdr.extension shouldBe 1
+        hdr.padding shouldBe 1
+        hdr.marker shouldBe 1
+        hdr.payloadType shouldBe 96
+        hdr.sequenceNumber shouldBe 0xABCD
+        hdr.payloadOffset shouldBe 12 + 4 + (4 + 8)
+        hdr.payloadSize shouldBe 4
+        raw.copyOfRange(hdr.payloadOffset, hdr.payloadOffset + hdr.payloadSize) shouldBe payload
+    }
+
+    "RtpHeaderParser.parseUdpPacket rejects truncated or non-RTP packets" {
+        RtpHeaderParser.parseUdpPacket(ByteArray(8), 8).shouldBeNull()
+        val badVer = ByteArray(20).apply { this[0] = 0x00 }
+        RtpHeaderParser.parseUdpPacket(badVer, badVer.size).shouldBeNull()
+    }
+
+    "UdpRtpReorderBuffer rescues out-of-order packets within 20ms and handles 16-bit wraparound" {
+        val reorder = UdpRtpReorderBuffer(maxBufferedPackets = 12, maxWaitMs = 20L)
+        val delivered = mutableListOf<Int>()
+        var gaps = 0
+        val cb = object : UdpRtpReorderBuffer.DeliveryCallback {
+            override fun onSequenceGap(droppedCount: Int) { gaps += droppedCount }
+            override fun onPacketReady(packet: UdpRtpReorderBuffer.BufferedRtpPacket) {
+                delivered.add(packet.header.sequenceNumber)
+            }
+        }
+
+        // Sequence wraps across 65535 -> 0 with out-of-order 0 arriving before 65535
+        reorder.push(makeBuffered(65534, byteArrayOf(1), 100L), cb)
+        reorder.push(makeBuffered(0, byteArrayOf(3), 105L), cb)
+        reorder.push(makeBuffered(65535, byteArrayOf(2), 110L), cb)
+        reorder.push(makeBuffered(1, byteArrayOf(4), 112L), cb)
+
+        gaps shouldBe 0
+        delivered shouldBe listOf(65534, 65535, 0, 1)
+    }
+
+    "UdpRtpReorderBuffer emits sequence gap when a packet is genuinely lost past maxWaitMs" {
+        val reorder = UdpRtpReorderBuffer(maxBufferedPackets = 12, maxWaitMs = 20L)
+        val delivered = mutableListOf<Int>()
+        var gaps = 0
+        val cb = object : UdpRtpReorderBuffer.DeliveryCallback {
+            override fun onSequenceGap(droppedCount: Int) { gaps += droppedCount }
+            override fun onPacketReady(packet: UdpRtpReorderBuffer.BufferedRtpPacket) {
+                delivered.add(packet.header.sequenceNumber)
+            }
+        }
+
+        reorder.push(makeBuffered(10, byteArrayOf(1), 100L), cb)
+        // Packet 11 lost!
+        reorder.push(makeBuffered(12, byteArrayOf(2), 105L), cb)
+        gaps shouldBe 0
+        delivered shouldBe listOf(10)
+
+        // 25ms later, packet 13 arrives -> 11 declared lost, 12 & 13 delivered cleanly
+        reorder.push(makeBuffered(13, byteArrayOf(3), 130L), cb)
+        gaps shouldBe 1
+        reorder.totalDroppedPackets shouldBe 1L
+        delivered shouldBe listOf(10, 12, 13)
+    }
+
+    "VideoKeyframeGate + RtpH264Parser discards corrupted FU-A and suppresses P-frames until clean IDR" {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
+        val gate = VideoKeyframeGate(initialSps = sps, initialPps = pps)
+        val parser = RtpH264Parser()
+
+        // 1. Initial P-frame before first IDR is suppressed
+        val pSlice = byteArrayOf(0, 0, 0, 1, 0x41, 0x9A.toByte(), 0x01)
+        gate.processNalUnit(pSlice, false).shouldBeNull()
+        gate.suppressedFramesCount shouldBe 1L
+
+        // 2. First clean IDR unlocks gate and prepends SPS+PPS
+        val idrSlice = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte())
+        val firstOut = gate.processNalUnit(idrSlice, false)
+        firstOut.shouldNotBeNull()
+        firstOut.size shouldBe sps.size + pps.size + idrSlice.size
+        gate.waitingForKeyFrame shouldBe false
+
+        // 3. Normal P-frame passes through when no packet loss
+        gate.processNalUnit(pSlice, false) shouldBe pSlice
+
+        // 4. Simulate FU-A IDR/P-frame where middle packet is dropped -> parser.reset() + gate.onPacketLoss()
+        val fuStart = byteArrayOf(0x7C, (0x80 or VideoCodecUtils.NAL_IDR_SLICE.toInt()).toByte(), 0x11, 0x22)
+        val fuEnd = byteArrayOf(0x7C, (0x40 or VideoCodecUtils.NAL_IDR_SLICE.toInt()).toByte(), 0x33, 0x44)
+        parser.processRtpPacketAndGetNalUnit(fuStart, fuStart.size, false).shouldBeNull()
+
+        // Gap happens before fuEnd!
+        parser.reset()
+        gate.onPacketLoss()
+
+        // Orphaned fuEnd must return null (never produce half-assembled IDR!)
+        parser.processRtpPacketAndGetNalUnit(fuEnd, fuEnd.size, true).shouldBeNull()
+        gate.waitingForKeyFrame shouldBe true
+
+        // Subsequent P-frame must be suppressed (zero gray macroblock corruption!)
+        gate.processNalUnit(pSlice, false).shouldBeNull()
+        gate.suppressedFramesCount shouldBe 2L
+
+        // 5. Next intact FU-A IDR (Start + End, zero loss) recovers cleanly with SPS+PPS prepended!
+        parser.processRtpPacketAndGetNalUnit(fuStart, fuStart.size, false).shouldBeNull()
+        val intactIdr = parser.processRtpPacketAndGetNalUnit(fuEnd, fuEnd.size, true)
+        intactIdr.shouldNotBeNull()
+
+        val recovered = gate.processNalUnit(intactIdr, false)
+        recovered.shouldNotBeNull()
+        recovered.size shouldBe sps.size + pps.size + intactIdr.size
+        gate.waitingForKeyFrame shouldBe false
+        gate.keyFrameRecoveriesCount shouldBe 2L
+    }
+})

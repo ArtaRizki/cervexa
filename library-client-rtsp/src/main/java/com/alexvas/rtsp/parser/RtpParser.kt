@@ -10,6 +10,14 @@ abstract class RtpParser {
     protected var fragmentedBufferLength = 0
     protected var fragmentedPackets = 0
 
+    open fun reset() {
+        for (i in fragmentedBuffer.indices) {
+            if (fragmentedBuffer[i] != null) fragmentedBuffer[i] = null
+        }
+        fragmentedBufferLength = 0
+        fragmentedPackets = 0
+    }
+
     protected fun writeNalPrefix0001(buffer: ByteArray) {
         buffer[0] = 0x00
         buffer[1] = 0x00

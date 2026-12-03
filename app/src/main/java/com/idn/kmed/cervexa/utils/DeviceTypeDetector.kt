@@ -20,6 +20,7 @@ object DeviceTypeDetector {
 
     const val KEY_STREAM_ENGINE = "stream_engine_mode"
     const val ENGINE_AUTO = "auto"
+    const val ENGINE_RTSP_DIRECT_UDP = "rtsp_direct_udp"
     const val ENGINE_RTSP_DIRECT = "rtsp_direct"
     const val ENGINE_IJK_UDP = "ijk_udp"
     const val ENGINE_LIBVLC_UDP = "libvlc_udp"
@@ -260,6 +261,7 @@ object DeviceTypeDetector {
             Context.MODE_PRIVATE
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
+            ENGINE_RTSP_DIRECT_UDP -> ENGINE_RTSP_DIRECT_UDP
             ENGINE_RTSP_DIRECT -> ENGINE_RTSP_DIRECT
             ENGINE_IJK_UDP -> ENGINE_IJK_UDP
             ENGINE_LIBVLC_UDP -> ENGINE_LIBVLC_UDP
@@ -285,10 +287,18 @@ object DeviceTypeDetector {
     }
 
     /**
-     * Menentukan apakah live stream harus memakai engine RTSP Direct (MediaCodec Ultra Low-Latency).
+     * Menentukan apakah live stream harus memakai engine RTSP Direct (MediaCodec Ultra Low-Latency) — TCP atau UDP.
      */
     fun shouldUseRtspDirectEngine(context: Context): Boolean {
-        return getEffectiveStreamEngine(context) == ENGINE_RTSP_DIRECT
+        val eff = getEffectiveStreamEngine(context)
+        return eff == ENGINE_RTSP_DIRECT || eff == ENGINE_RTSP_DIRECT_UDP
+    }
+
+    /**
+     * Menentukan apakah RTSP Direct memakai transport RTSP UDP Anti-Pecah (Sequence Gap + Keyframe Gate).
+     */
+    fun shouldUseRtspDirectUdpTransport(context: Context): Boolean {
+        return getEffectiveStreamEngine(context) == ENGINE_RTSP_DIRECT_UDP
     }
 
     /**
@@ -304,12 +314,14 @@ object DeviceTypeDetector {
             Context.MODE_PRIVATE
         )
         return when (prefs.getString(KEY_STREAM_ENGINE, ENGINE_AUTO)) {
+            ENGINE_RTSP_DIRECT_UDP -> "RTSP Direct (UDP Anti-Pecah)"
             ENGINE_IJK_UDP -> "IjkPlayer (Ultra Low-Latency UDP)"
             ENGINE_LIBVLC_UDP -> "LibVLC (Ultra Low-Latency UDP)"
             ENGINE_RTSP_DIRECT -> "RTSP Direct (Ultra Low-Latency TCP)"
             ENGINE_LIBVLC -> "LibVLC (Smart TV & STB TCP)"
             ENGINE_IJK -> "IjkPlayer (Stabil TCP)"
             else -> when (getEffectiveStreamEngine(context)) {
+                ENGINE_RTSP_DIRECT_UDP -> "Otomatis (Aktif: RTSP Direct — UDP Anti-Pecah)"
                 ENGINE_IJK_UDP -> "Otomatis (Aktif: IjkPlayer — Ultra Low-Latency UDP)"
                 ENGINE_LIBVLC_UDP -> "Otomatis (Aktif: LibVLC — Ultra Low-Latency UDP)"
                 ENGINE_RTSP_DIRECT -> "Otomatis (Aktif: RTSP Direct — Ultra Low-Latency TCP)"

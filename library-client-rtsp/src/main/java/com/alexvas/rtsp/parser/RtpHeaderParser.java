@@ -27,6 +27,7 @@ public class RtpHeaderParser {
         public int sequenceNumber;
         public long timeStamp;
         public long ssrc;
+        public int payloadOffset;
         public int payloadSize;
 
         public long getTimestampMsec() {
@@ -141,5 +142,66 @@ public class RtpHeaderParser {
             }
         }
         return null;
+    }
+
+    /**
+     * Parses a raw RFC 3550 RTP datagram received over UDP (no 4-byte TCP interleaved prefix).
+     * Handles CSRC entries, RTP header extensions, and trailing padding bytes cleanly.
+     */
+    @Nullable
+    public static RtpHeader parseUdpPacket(@NonNull byte[] packet, int packetLen) {
+        if (packetLen < RTP_HEADER_SIZE || packetLen > packet.length) {
+            return null;
+        }
+        int version = (packet[0] & 0xFF) >> 6;
+        if (version != 2) {
+            return null;
+        }
+        RtpHeader rtpHeader = new RtpHeader();
+        rtpHeader.version = version;
+        rtpHeader.padding = (packet[0] & 0x20) >> 5;
+        rtpHeader.extension = (packet[0] & 0x10) >> 4;
+        rtpHeader.cc = packet[0] & 0x0F;
+        rtpHeader.marker = (packet[1] & 0x80) >> 7;
+        rtpHeader.payloadType = packet[1] & 0x7F;
+        rtpHeader.sequenceNumber = ((packet[2] & 0xFF) << 8) | (packet[3] & 0xFF);
+        rtpHeader.timeStamp = (((long) (packet[4] & 0xFF) << 24)
+                | ((long) (packet[5] & 0xFF) << 16)
+                | ((long) (packet[6] & 0xFF) << 8)
+                | ((long) (packet[7] & 0xFF))) & 0xFFFFFFFFL;
+        rtpHeader.ssrc = (((long) (packet[8] & 0xFF) << 24)
+                | ((long) (packet[9] & 0xFF) << 16)
+                | ((long) (packet[10] & 0xFF) << 8)
+                | ((long) (packet[11] & 0xFF))) & 0xFFFFFFFFL;
+
+        int offset = RTP_HEADER_SIZE + (rtpHeader.cc * 4);
+        if (offset > packetLen) {
+            return null;
+        }
+        if (rtpHeader.extension == 1) {
+            if (offset + 4 > packetLen) {
+                return null;
+            }
+            int extWords = ((packet[offset + 2] & 0xFF) << 8) | (packet[offset + 3] & 0xFF);
+            offset += 4 + (extWords * 4);
+            if (offset > packetLen) {
+                return null;
+            }
+        }
+        int end = packetLen;
+        if (rtpHeader.padding == 1) {
+            int padCount = packet[packetLen - 1] & 0xFF;
+            if (padCount <= 0 || offset + padCount > packetLen) {
+                return null;
+            }
+            end -= padCount;
+        }
+        int payloadSize = end - offset;
+        if (payloadSize <= 0) {
+            return null;
+        }
+        rtpHeader.payloadOffset = offset;
+        rtpHeader.payloadSize = payloadSize;
+        return rtpHeader;
     }
 }

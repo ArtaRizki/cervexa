@@ -259,7 +259,9 @@ class VideoKeyframeGate(
 
     companion object {
         private val EMPTY = ByteArray(0)
-        const val BURST_LOSS_THRESHOLD = 2
+        // Interval IDR nyata kamera MS2 hanya ~1,08 detik (terverifikasi diagnostik):
+        // kunci gate bahkan pada 1 paket hilang agar 0% gambar pecah dan pulih bersih dalam < 1 detik.
+        const val BURST_LOSS_THRESHOLD = 1
         // 0L = selalu tunggu IDR utuh berikutnya agar tidak meloloskan P-frame rusak (anti-pecah)
         const val DEFAULT_MAX_HOLD_MS = 0L
 

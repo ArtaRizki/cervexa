@@ -178,33 +178,37 @@ class UdpRtspKeyframeGateTest : StringSpec({
         gate.keyFrameRecoveriesCount shouldBe 2L
     }
 
-    "VideoKeyframeGate ignores isolated 1-packet P-frame blip but locks and auto-unblocks on burst/IDR loss" {
+    "VideoKeyframeGate locks even on 1-packet loss (0% pixelation) and recovers on clean IDR or explicit maxHoldMs" {
         val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E)
         val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
         val idrSlice = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte())
         val pSlice = byteArrayOf(0, 0, 0, 1, 0x41, 0x9A.toByte(), 0x01)
 
-        val gate = VideoKeyframeGate(initialSps = sps, initialPps = pps, maxHoldMs = 2000L)
-        // Initial unlock on first IDR
-        gate.processNalUnit(idrSlice, false, nowMs = 1000L).shouldNotBeNull()
-        gate.waitingForKeyFrame shouldBe false
+        // Default production config (maxHoldMs = 0L, BURST_LOSS_THRESHOLD = 1): never passes corrupt P-frames
+        val prodGate = VideoKeyframeGate(initialSps = sps, initialPps = pps)
+        prodGate.processNalUnit(idrSlice, false, nowMs = 1000L).shouldNotBeNull()
+        prodGate.waitingForKeyFrame shouldBe false
 
-        // Isolated 1-packet loss in P-frame must NOT freeze the remaining 4s GOP
-        val lockedOnSingle = gate.onPacketLoss(droppedCount = 1, inKeyframe = false, nowMs = 1500L)
-        lockedOnSingle shouldBe false
-        gate.waitingForKeyFrame shouldBe false
-        gate.processNalUnit(pSlice, false, nowMs = 1533L) shouldBe pSlice
+        // Even 1 dropped packet locks gate immediately so MediaCodec never renders gray blocks
+        val lockedOnSingle = prodGate.onPacketLoss(droppedCount = 1, inKeyframe = false, nowMs = 1500L)
+        lockedOnSingle shouldBe true
+        prodGate.waitingForKeyFrame shouldBe true
+        prodGate.processNalUnit(pSlice, false, nowMs = 2400L).shouldBeNull()
 
-        // Burst loss (>= 2 packets) MUST lock the gate and suppress P-frames during hold window
-        val lockedOnBurst = gate.onPacketLoss(droppedCount = 2, inKeyframe = false, nowMs = 2000L)
-        lockedOnBurst shouldBe true
-        gate.waitingForKeyFrame shouldBe true
-        gate.processNalUnit(pSlice, false, nowMs = 3500L).shouldBeNull()
+        // Next clean IDR (~1s later) unlocks cleanly with SPS+PPS prepended
+        val recovered = prodGate.processNalUnit(idrSlice, false, nowMs = 2580L)
+        recovered.shouldNotBeNull()
+        recovered.size shouldBe sps.size + pps.size + idrSlice.size
+        prodGate.waitingForKeyFrame shouldBe false
 
-        // After maxHoldMs (2000ms), gate auto-unblocks cleanly so video never stays "Stopped"
-        gate.processNalUnit(pSlice, false, nowMs = 4050L) shouldBe pSlice
-        gate.waitingForKeyFrame shouldBe false
-        gate.autoUnblocksCount shouldBe 1L
+        // Optional explicit maxHoldMs still auto-unblocks cleanly when configured
+        val timedGate = VideoKeyframeGate(initialSps = sps, initialPps = pps, maxHoldMs = 2000L)
+        timedGate.processNalUnit(idrSlice, false, nowMs = 1000L).shouldNotBeNull()
+        timedGate.onPacketLoss(droppedCount = 2, inKeyframe = false, nowMs = 2000L) shouldBe true
+        timedGate.processNalUnit(pSlice, false, nowMs = 3500L).shouldBeNull()
+        timedGate.processNalUnit(pSlice, false, nowMs = 4050L) shouldBe pSlice
+        timedGate.waitingForKeyFrame shouldBe false
+        timedGate.autoUnblocksCount shouldBe 1L
     }
 
     "RtpH264Parser.isAssemblingKeyframe detects mid-IDR vs mid-P-frame and 64-slot reorder rescues large bursts" {

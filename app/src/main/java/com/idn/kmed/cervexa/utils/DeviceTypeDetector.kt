@@ -222,6 +222,8 @@ object DeviceTypeDetector {
             "amdox",
             "mv4",
             "mv 4",
+            "i-custom",
+            "icustom",
             "prospera",
             "smart screen",
             "stanbyme",
@@ -252,8 +254,8 @@ object DeviceTypeDetector {
 
     /**
      * Mengembalikan engine streaming aktif berdasarkan pilihan Pengaturan (atau otomatis).
-     * - Smart TV / STB: LibVLC
-     * - Standing Tablet / Layar Besar & Smartphone: IjkPlayer (Ultra Low-Latency UDP + 512KB buffer + WifiLock)
+     * - Smart TV / STB: LibVLC (TCP 0ms cache)
+     * - Standing Tablet / Layar Besar & Smartphone: RTSP Direct (UDP Anti-Pecah + Keyframe Gate + 25s Keep-Alive)
      */
     fun getEffectiveStreamEngine(context: Context): String {
         val prefs = context.getSharedPreferences(
@@ -267,7 +269,7 @@ object DeviceTypeDetector {
             ENGINE_LIBVLC_UDP -> ENGINE_LIBVLC_UDP
             ENGINE_LIBVLC -> ENGINE_LIBVLC
             ENGINE_IJK -> ENGINE_IJK
-            else -> if (isTvDevice(context)) ENGINE_LIBVLC else ENGINE_IJK_UDP
+            else -> if (isTvDevice(context)) ENGINE_LIBVLC else ENGINE_RTSP_DIRECT_UDP
         }
     }
 

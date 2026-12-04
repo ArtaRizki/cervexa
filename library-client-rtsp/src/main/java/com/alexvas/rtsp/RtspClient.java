@@ -26,7 +26,6 @@ import java.io.Serial;
 import java.math.BigInteger;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.InetAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -441,7 +440,6 @@ public class RtspClient {
             int sessionTimeout = 0;
             DatagramSocket videoRtpSocket = null;
             DatagramSocket videoRtcpSocket = null;
-            int videoServerRtcpPort = -1;
             try {
             for (int i = 0; i < 3; i++) {
                 // 0 - video track, 1 - audio track, 2 - application track
@@ -496,9 +494,6 @@ public class RtspClient {
                     checkStatusCode(status);
                     headers = readResponseHeaders(inputStream);
                     dumpHeaders(headers);
-                    if (useUdp && i == 0) {
-                        videoServerRtcpPort = parseServerRtcpPort(getHeader(headers, "Transport"));
-                    }
                     session = getHeader(headers, "Session");
                     if (!TextUtils.isEmpty(session)) {
                         // ODgyODg3MjQ1MDczODk3NDk4Nw;timeout=30
@@ -593,9 +588,6 @@ public class RtspClient {
                                 : 25_000;
                         readRtpDataUdp(
                                 videoRtpSocket,
-                                videoRtcpSocket,
-                                rtspSocket.getInetAddress(),
-                                videoServerRtcpPort,
                                 sdpInfo,
                                 exitFlag,
                                 listener,
@@ -876,71 +868,13 @@ public class RtspClient {
     }
 
     /**
-     * Parses the RTCP port from an RTSP SETUP Transport header, e.g. "server_port=6972-6973" -> 6973.
-     */
-    private static int parseServerRtcpPort(@Nullable String transportHeader) {
-        if (TextUtils.isEmpty(transportHeader)) return -1;
-        String[] parts = TextUtils.split(transportHeader, ";");
-        for (String part : parts) {
-            String trimmed = part.trim();
-            if (trimmed.toLowerCase().startsWith("server_port=")) {
-                String value = trimmed.substring("server_port=".length()).trim();
-                String[] range = TextUtils.split(value, "-");
-                try {
-                    if (range.length >= 2) {
-                        return Integer.parseInt(range[1].trim());
-                    } else if (range.length == 1) {
-                        return Integer.parseInt(range[0].trim()) + 1;
-                    }
-                } catch (NumberFormatException ignored) {
-                }
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * Sends an RFC 4585 RTCP Picture Loss Indication (PLI, PT=206, FMT=1) to request an immediate IDR keyframe.
-     */
-    private static void sendRtcpPli(
-            @Nullable DatagramSocket rtcpSocket,
-            @Nullable InetAddress serverAddress,
-            int serverRtcpPort,
-            long mediaSsrc) {
-        if (rtcpSocket == null || serverAddress == null || serverRtcpPort <= 0 || mediaSsrc == 0L) return;
-        try {
-            byte[] pli = new byte[12];
-            pli[0] = (byte) 0x81; // V=2, P=0, FMT=1 (PLI)
-            pli[1] = (byte) 206;  // PT=206 (PSFB)
-            pli[2] = 0x00;
-            pli[3] = 0x02;        // length = 2 (3 words - 1)
-            // Sender SSRC ("CRVX")
-            pli[4] = 0x43;
-            pli[5] = 0x52;
-            pli[6] = 0x56;
-            pli[7] = 0x58;
-            // Media source SSRC
-            pli[8] = (byte) ((mediaSsrc >>> 24) & 0xFF);
-            pli[9] = (byte) ((mediaSsrc >>> 16) & 0xFF);
-            pli[10] = (byte) ((mediaSsrc >>> 8) & 0xFF);
-            pli[11] = (byte) (mediaSsrc & 0xFF);
-            DatagramPacket pkt = new DatagramPacket(pli, pli.length, serverAddress, serverRtcpPort);
-            rtcpSocket.send(pkt);
-        } catch (Exception ignored) {
-        }
-    }
-
-    /**
      * Reads video RTP packets over UDP with a 64-packet / 40ms reorder buffer + severity-aware Keyframe Gate.
      * - Rescues Wi-Fi out-of-order bursts inside large IDR frames without false locks.
-     * - Discards broken FU-A fragments cleanly; locks on burst/IDR loss and sends RTCP PLI,
-     *   with a 2.2s hard cap so long-GOP cameras never freeze indefinitely ("Stopped").
+     * - Discards broken FU-A fragments cleanly; locks on burst/IDR loss until the next clean natural IDR.
+     * - Does NOT send unsolicited RTCP PLI packets, which can stall lightweight embedded RTSP cameras (e.g. Jieli MS2).
      */
     private static void readRtpDataUdp(
             @NonNull DatagramSocket rtpSocket,
-            @Nullable DatagramSocket rtcpSocket,
-            @Nullable InetAddress serverAddress,
-            int serverRtcpPort,
             @NonNull SdpInfo sdpInfo,
             @NonNull AtomicBoolean exitFlag,
             @NonNull RtspClientListener listener,
@@ -958,8 +892,6 @@ public class RtspClient {
                 sdpInfo.videoTrack != null ? sdpInfo.videoTrack.vps : null,
                 VideoKeyframeGate.DEFAULT_MAX_HOLD_MS
         );
-        final long[] mediaSsrcRef = new long[]{0L};
-        final long[] lastPliSentMsRef = new long[]{0L};
         final UdpRtpReorderBuffer.DeliveryCallback deliveryCallback = new UdpRtpReorderBuffer.DeliveryCallback() {
             @Override
             public void onSequenceGap(int droppedCount) {
@@ -967,11 +899,7 @@ public class RtspClient {
                 boolean inKeyframe = videoParser.isAssemblingKeyframe();
                 droppedPacketsCounter.addAndGet(droppedCount);
                 videoParser.reset();
-                boolean locked = keyframeGate.onPacketLoss(droppedCount, inKeyframe, nowMs);
-                if (locked && (nowMs - lastPliSentMsRef[0]) >= 1000L) {
-                    lastPliSentMsRef[0] = nowMs;
-                    sendRtcpPli(rtcpSocket, serverAddress, serverRtcpPort, mediaSsrcRef[0]);
-                }
+                keyframeGate.onPacketLoss(droppedCount, inKeyframe, nowMs);
             }
 
             @Override
@@ -1031,9 +959,6 @@ public class RtspClient {
             }
 
             if (sdpInfo.videoTrack != null && header.payloadType == sdpInfo.videoTrack.payloadType) {
-                if (header.ssrc != 0L) {
-                    mediaSsrcRef[0] = header.ssrc;
-                }
                 byte[] payloadCopy = Arrays.copyOfRange(
                         datagramBuf,
                         header.payloadOffset,

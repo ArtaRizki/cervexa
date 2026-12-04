@@ -259,10 +259,11 @@ class VideoKeyframeGate(
 
     companion object {
         private val EMPTY = ByteArray(0)
-        // Interval IDR nyata kamera MS2 hanya ~1,08 detik (terverifikasi diagnostik):
-        // kunci gate bahkan pada 1 paket hilang agar 0% gambar pecah dan pulih bersih dalam < 1 detik.
-        const val BURST_LOSS_THRESHOLD = 1
-        // 0L = selalu tunggu IDR utuh berikutnya agar tidak meloloskan P-frame rusak (anti-pecah)
+        // Abaikan drop terisolasi 1 paket P-frame (slice rusak tetap dibuang oleh videoParser.reset(),
+        // lalu IDR alami ~1,08 dtk menyegarkan gambar) agar video tidak berhenti/stop pada blip Wi-Fi ringan.
+        // Kunci penuh pada burst loss (>= 2 paket) atau paket hilang di tengah IDR (0% kotak-kotak).
+        const val BURST_LOSS_THRESHOLD = 2
+        // 0L = selalu tunggu IDR utuh berikutnya saat terkunci agar 0% gambar pecah/kotak-kotak
         const val DEFAULT_MAX_HOLD_MS = 0L
 
         private fun combine(vararg parts: ByteArray): ByteArray {

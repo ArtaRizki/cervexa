@@ -960,17 +960,17 @@ class VideoFragmentMobile : Fragment() {
                 val staleMs = now - maxOf(lastVideoFrameAtMs, liveStreamStartMs)
 
                 if (useRtspDirectEngine) {
-                    if (useRtspDirectUdpTransport && elapsedSinceStart > 4500L && !record.get()) {
-                        // Interval IDR nyata MS2 ~1,08 detik; jika > 3,2 detik tidak ada frame baru (~3 GOP terlewat),
+                    if (useRtspDirectUdpTransport && elapsedSinceStart > 5500L && !record.get()) {
+                        // Jaring pengaman jika stream benar-benar tertahan > 4,5 detik (~4 GOP terlewat):
                         // lakukan Silent Fast Refresh tanpa layar hitam/spinner agar segera mendapat IDR baru.
-                        if (staleMs > 3200L && (now - lastSilentRefreshAtMs) > 6500L) {
+                        if (staleMs > 4500L && (now - lastSilentRefreshAtMs) > 8000L) {
                             lastSilentRefreshAtMs = now
                             Log.w(TAG, "[RTSP-Direct-Watchdog] Frame tertahan ${staleMs}ms -> Silent Fast Refresh")
                             withContext(Dispatchers.Main) {
                                 if (isAdded && isResumed) silentRefreshRtspDirectStream()
                             }
                             break
-                        } else if (staleMs > 6500L) {
+                        } else if (staleMs > 8000L) {
                             Log.w(TAG, "[RTSP-Direct-Watchdog] Tidak ada frame ${staleMs}ms -> full reconnect")
                             withContext(Dispatchers.Main) {
                                 if (isAdded && isResumed) {

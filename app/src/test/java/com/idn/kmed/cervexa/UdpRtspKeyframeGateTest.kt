@@ -178,27 +178,42 @@ class UdpRtspKeyframeGateTest : StringSpec({
         gate.keyFrameRecoveriesCount shouldBe 2L
     }
 
-    "VideoKeyframeGate locks even on 1-packet loss (0% pixelation) and recovers on clean IDR or explicit maxHoldMs" {
+    "VideoKeyframeGate avoids stopping on isolated 1-packet P-frame blip, locks cleanly on burst or IDR loss, and recovers on clean IDR" {
         val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E)
         val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
         val idrSlice = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte())
         val pSlice = byteArrayOf(0, 0, 0, 1, 0x41, 0x9A.toByte(), 0x01)
 
-        // Default production config (maxHoldMs = 0L, BURST_LOSS_THRESHOLD = 1): never passes corrupt P-frames
+        // Default production config (BURST_LOSS_THRESHOLD = 2, maxHoldMs = 0L):
+        // - Isolated 1-packet P-frame drop (after parser.reset() discarded broken slice) does NOT freeze stream
+        // - Burst loss (>= 2 packets) or damaged IDR locks until next clean IDR (0% pixelation)
         val prodGate = VideoKeyframeGate(initialSps = sps, initialPps = pps)
         prodGate.processNalUnit(idrSlice, false, nowMs = 1000L).shouldNotBeNull()
         prodGate.waitingForKeyFrame shouldBe false
 
-        // Even 1 dropped packet locks gate immediately so MediaCodec never renders gray blocks
-        val lockedOnSingle = prodGate.onPacketLoss(droppedCount = 1, inKeyframe = false, nowMs = 1500L)
-        lockedOnSingle shouldBe true
+        // Isolated 1-packet P-frame drop does not lock the gate
+        val lockedOnSingleP = prodGate.onPacketLoss(droppedCount = 1, inKeyframe = false, nowMs = 1500L)
+        lockedOnSingleP shouldBe false
+        prodGate.waitingForKeyFrame shouldBe false
+        prodGate.processNalUnit(pSlice, false, nowMs = 1533L) shouldBe pSlice
+
+        // Even 1-packet drop inside an IDR MUST lock the gate (zero corrupted keyframe)
+        val lockedOnIdrDrop = prodGate.onPacketLoss(droppedCount = 1, inKeyframe = true, nowMs = 2000L)
+        lockedOnIdrDrop shouldBe true
         prodGate.waitingForKeyFrame shouldBe true
-        prodGate.processNalUnit(pSlice, false, nowMs = 2400L).shouldBeNull()
+        prodGate.processNalUnit(pSlice, false, nowMs = 2900L).shouldBeNull()
 
         // Next clean IDR (~1s later) unlocks cleanly with SPS+PPS prepended
-        val recovered = prodGate.processNalUnit(idrSlice, false, nowMs = 2580L)
-        recovered.shouldNotBeNull()
-        recovered.size shouldBe sps.size + pps.size + idrSlice.size
+        val recoveredFromIdr = prodGate.processNalUnit(idrSlice, false, nowMs = 3080L)
+        recoveredFromIdr.shouldNotBeNull()
+        recoveredFromIdr.size shouldBe sps.size + pps.size + idrSlice.size
+        prodGate.waitingForKeyFrame shouldBe false
+
+        // Burst loss (>= 2 packets) in P-frame locks indefinitely (maxHoldMs = 0L) until clean IDR
+        prodGate.onPacketLoss(droppedCount = 2, inKeyframe = false, nowMs = 3500L) shouldBe true
+        prodGate.processNalUnit(pSlice, false, nowMs = 6000L).shouldBeNull()
+        val recoveredFromBurst = prodGate.processNalUnit(idrSlice, false, nowMs = 6100L)
+        recoveredFromBurst.shouldNotBeNull()
         prodGate.waitingForKeyFrame shouldBe false
 
         // Optional explicit maxHoldMs still auto-unblocks cleanly when configured

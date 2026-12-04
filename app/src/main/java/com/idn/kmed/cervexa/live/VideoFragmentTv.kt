@@ -702,7 +702,10 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             vout.addCallback(this)
             vout.attachViews(newVideoLayoutListener)
 
-            val rawUrl = liveViewModel.rtspRequest.value ?: ""
+            val rawUrl = DeviceTypeDetector.resolveStreamUrlForDevice(
+                requireContext(),
+                liveViewModel.rtspRequest.value ?: ""
+            )
             val user = liveViewModel.rtspUsername.value ?: ""
             val pass = liveViewModel.rtspPassword.value ?: ""
             val finalUrl = if (user.isNotEmpty() && !rawUrl.contains("//$user"))

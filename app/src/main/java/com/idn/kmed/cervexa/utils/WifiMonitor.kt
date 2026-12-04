@@ -95,6 +95,14 @@ object WifiMonitor {
         }.getOrDefault("WiFi:N/A")
     }
 
+    /** Mengecek apakah radio Bluetooth aktif (berbagi antena 2.4GHz dengan Wi-Fi kamera MS2 pada tablet MediaTek). */
+    fun isBluetoothEnabled(context: Context): Boolean {
+        return runCatching {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            bm?.adapter?.isEnabled == true
+        }.getOrDefault(false)
+    }
+
     private var simpleCallback: ((String?) -> Unit)? = null
     private var statusCallback: ((WifiStatus) -> Unit)? = null
     private var appCtx: Context? = null

@@ -103,6 +103,7 @@ class VideoFragmentMobile : Fragment() {
     private var lastVideoFrameAtMs: Long = 0L
     @Volatile
     private var lastSilentRefreshAtMs: Long = 0L
+    private var bluetoothWarnedInSession: Boolean = false
     private var lastSnapshotMs: Long = 0L  // Catat waktu capture terakhir
 
     // ==== Session / Storage ====
@@ -535,7 +536,8 @@ class VideoFragmentMobile : Fragment() {
     private fun startVlcStream() {
         if (ijkPlayer != null || rtspProcessor != null) return
         ensureCameraNetworkBound()
-        val rtspUrl = liveViewModel.rtspRequest.value
+        val rawRtspUrl = liveViewModel.rtspRequest.value
+        val rtspUrl = rawRtspUrl?.let { DeviceTypeDetector.resolveStreamUrlForDevice(requireContext(), it) }
         if (rtspUrl.isNullOrBlank()) {
             Toast.makeText(requireContext(), "❌ URL RTSP tidak valid", Toast.LENGTH_LONG).show()
             return
@@ -543,6 +545,16 @@ class VideoFragmentMobile : Fragment() {
         val tv = textureView ?: return
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = true
         com.idn.kmed.cervexa.utils.WifiMonitor.acquireLowLatencyWifiLock(requireContext())
+        if (!bluetoothWarnedInSession && com.idn.kmed.cervexa.utils.WifiMonitor.isBluetoothEnabled(requireContext())) {
+            bluetoothWarnedInSession = true
+            com.google.android.material.snackbar.Snackbar.make(
+                binding.root,
+                "⚠️ Bluetooth aktif — matikan agar Wi-Fi kamera 2.4GHz tidak lag/pecah",
+                com.google.android.material.snackbar.Snackbar.LENGTH_LONG
+            ).setAction("Matikan") {
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            }.show()
+        }
         binding.pbLoadingImage.visibility = View.VISIBLE
         binding.vShutterImage.visibility = View.VISIBLE
 
@@ -918,7 +930,9 @@ class VideoFragmentMobile : Fragment() {
         if (!isAdded || !isResumed || record.get() || !useRtspDirectEngine) return
         if (retryStreamJob?.isActive == true) return
         val tv = textureView ?: return
-        val rtspUrl = liveViewModel.rtspRequest.value ?: return
+        val rtspUrl = liveViewModel.rtspRequest.value
+            ?.let { DeviceTypeDetector.resolveStreamUrlForDevice(requireContext(), it) }
+            ?: return
         retryStreamJob = viewLifecycleOwner.lifecycleScope.launch {
             liveResyncJob?.cancel()
             val oldRtsp = rtspProcessor

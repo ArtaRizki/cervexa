@@ -87,6 +87,44 @@
                         android:layout_height="1dp"
                         android:background="#EFEFEF" />
 
+                    <!-- Row: Profil Endpoint Stream Kamera MS2 (Tablet/HP) -->
+                    <LinearLayout
+                        android:id="@+id/rowStreamProfile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:foreground="?attr/selectableItemBackground"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="16dp"
+                        android:paddingTop="14dp"
+                        android:paddingBottom="14dp"
+                        android:gravity="center_vertical"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvStreamProfileTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Profil Stream Kamera"
+                            android:textStyle="bold"
+                            android:textColor="@color/colorBlack"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvStreamProfileValue"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Video-Only HD (/264_rt/XXX.hd)"
+                            android:textColor="?attr/colorPrimary"
+                            android:textSize="12sp"
+                            android:paddingTop="2dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:id="@+id/dividerStreamProfile"
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="#EFEFEF" />
+
                     <!-- Row: Diagnostik Stream Kamera MS2 -->
                     <LinearLayout
                         android:id="@+id/rowCameraDiag"
@@ -118,7 +156,7 @@
                                 android:id="@+id/tvCameraDiagStatus"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Cek endpoint SD/MJPEG, status Wi-Fi/Bluetooth, dan packet loss UDP (7 detik)."
+                                android:text="Ukur resolusi/bitrate HD vs SD, probe Jieli port 3333, &amp; packet loss UDP."
                                 android:textColor="#6B7280"
                                 android:textSize="12sp"
                                 android:paddingTop="2dp" />

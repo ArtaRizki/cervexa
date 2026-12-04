@@ -26,6 +26,7 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.idn.kmed.cervexa.patient.ConfirmPatientActivity
 import com.idn.kmed.cervexa.R
 import com.idn.kmed.cervexa.model.WifiViewModel
+import com.idn.kmed.cervexa.utils.DeviceTypeDetector
 import com.idn.kmed.cervexa.utils.WifiCamConnection
 import com.idn.kmed.cervexa.utils.WifiMonitor
 import kotlinx.coroutines.launch
@@ -154,10 +155,16 @@ class HomeDashboardFragment : Fragment() {
     private fun refreshUi(status: WifiMonitor.WifiStatus) {
         if (status.isCamera) {
             imgIndicator.setImageResource(R.drawable.img_device_active)
-            tvStatus.text = if (!status.ssid.isNullOrBlank()) {
+            val baseText = if (!status.ssid.isNullOrBlank()) {
                 "Terhubung (${status.ssid})"
             } else {
                 "Terhubung"
+            }
+            val ctx = context
+            tvStatus.text = if (ctx != null && !DeviceTypeDetector.isTvDevice(ctx) && WifiMonitor.isBluetoothEnabled(ctx)) {
+                "$baseText\n⚠️ Matikan Bluetooth agar stream stabil"
+            } else {
+                baseText
             }
             btnConnect.text = "Mulai"
         } else {

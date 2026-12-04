@@ -27,6 +27,13 @@ object DeviceTypeDetector {
     const val ENGINE_LIBVLC = "libvlc"
     const val ENGINE_IJK = "ijk"
 
+    const val KEY_STREAM_PROFILE = "camera_stream_profile"
+    const val STREAM_PROFILE_VIDEO_HD = "264_rt_hd"
+    const val STREAM_PROFILE_VIDEO_SD = "264_rt_sd"
+    const val STREAM_PROFILE_PCM_HD = "264_pcm_rt_hd"
+
+    private val MS2_PATH_REGEX = Regex("/264(?:_pcm)?_rt/XXX\\.(?:hd|sd)", RegexOption.IGNORE_CASE)
+
     enum class DeviceType {
         SMARTPHONE_TABLET,  // Perangkat mobile biasa
         TV_STB             // Android TV atau STB
@@ -345,5 +352,53 @@ object DeviceTypeDetector {
             Context.MODE_PRIVATE
         )
         return prefs.getBoolean("use_hw_decoder", true)
+    }
+
+    /**
+     * Mengembalikan profil endpoint stream kamera MS2 untuk Tablet/Smartphone.
+     * Default: STREAM_PROFILE_VIDEO_HD (/264_rt/XXX.hd) agar pipeline audio PCM di firmware kamera MS2 mati.
+     */
+    fun getStreamProfile(context: Context): String {
+        val prefs = context.getSharedPreferences(
+            context.getString(R.string.pref_application),
+            Context.MODE_PRIVATE
+        )
+        return when (prefs.getString(KEY_STREAM_PROFILE, STREAM_PROFILE_VIDEO_HD)) {
+            STREAM_PROFILE_VIDEO_SD -> STREAM_PROFILE_VIDEO_SD
+            STREAM_PROFILE_PCM_HD -> STREAM_PROFILE_PCM_HD
+            else -> STREAM_PROFILE_VIDEO_HD
+        }
+    }
+
+    fun getStreamProfileSummary(context: Context): String {
+        if (isTvDevice(context)) return "Smart TV Default (/264_pcm_rt/XXX.hd)"
+        return when (getStreamProfile(context)) {
+            STREAM_PROFILE_VIDEO_SD -> "Video-Only SD Anti-Loss (/264_rt/XXX.sd)"
+            STREAM_PROFILE_PCM_HD -> "Standar HD + Audio (/264_pcm_rt/XXX.hd)"
+            else -> "Video-Only HD (/264_rt/XXX.hd)"
+        }
+    }
+
+    /**
+     * Memetakan URL RTSP kamera MS2 sesuai profil endpoint tanpa menyentuh URL kustom non-MS2.
+     */
+    fun applyStreamProfileToUrl(rawUrl: String, profile: String): String {
+        if (rawUrl.isBlank() || !MS2_PATH_REGEX.containsMatchIn(rawUrl)) return rawUrl
+        val targetPath = when (profile) {
+            STREAM_PROFILE_VIDEO_SD -> "/264_rt/XXX.sd"
+            STREAM_PROFILE_PCM_HD -> "/264_pcm_rt/XXX.hd"
+            else -> "/264_rt/XXX.hd"
+        }
+        return MS2_PATH_REGEX.replaceFirst(rawUrl, targetPath)
+    }
+
+    /**
+     * Menghasilkan URL RTSP efektif sesuai jenis perangkat:
+     * - Smart TV / STB: 100% tidak diubah (tetap URL bawaan).
+     * - Standing Tablet & Smartphone: terapkan profil endpoint MS2 yang dipilih.
+     */
+    fun resolveStreamUrlForDevice(context: Context, rawUrl: String): String {
+        if (isTvDevice(context)) return rawUrl
+        return applyStreamProfileToUrl(rawUrl, getStreamProfile(context))
     }
 }

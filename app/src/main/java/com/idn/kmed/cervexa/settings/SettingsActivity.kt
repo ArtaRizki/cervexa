@@ -34,6 +34,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swAppTimestamp: MaterialSwitch
     private lateinit var rowStreamEngine: LinearLayout
     private lateinit var tvStreamEngineVal: TextView
+    private lateinit var rowStreamProfile: LinearLayout
+    private lateinit var tvStreamProfileVal: TextView
+    private lateinit var dividerStreamProfile: View
     private lateinit var rowCameraDiag: LinearLayout
     private lateinit var tvCameraDiagStatus: TextView
     private lateinit var pbCameraDiag: ProgressBar
@@ -74,6 +77,17 @@ class SettingsActivity : AppCompatActivity() {
 
         tvStreamEngineVal.text = DeviceTypeDetector.getStreamEngineSummary(this)
         rowStreamEngine.setOnClickListener { showStreamEnginePicker() }
+
+        rowStreamProfile = findViewById(R.id.rowStreamProfile)
+        tvStreamProfileVal = findViewById(R.id.tvStreamProfileValue)
+        dividerStreamProfile = findViewById(R.id.dividerStreamProfile)
+        if (DeviceTypeDetector.isTvDevice(this)) {
+            rowStreamProfile.visibility = View.GONE
+            dividerStreamProfile.visibility = View.GONE
+        } else {
+            tvStreamProfileVal.text = DeviceTypeDetector.getStreamProfileSummary(this)
+            rowStreamProfile.setOnClickListener { showStreamProfilePicker() }
+        }
 
         rowCameraDiag = findViewById(R.id.rowCameraDiag)
         tvCameraDiagStatus = findViewById(R.id.tvCameraDiagStatus)
@@ -201,6 +215,33 @@ class SettingsActivity : AppCompatActivity() {
             .create()
         engineDialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog_custom)
         engineDialog.show()
+    }
+
+    private fun showStreamProfilePicker() {
+        val options = arrayOf(
+            "Video-Only HD — /264_rt/XXX.hd (Rekomendasi)",
+            "Video-Only SD Anti-Loss — /264_rt/XXX.sd (Tahan Gangguan Wi-Fi)",
+            "Standar HD + Audio — /264_pcm_rt/XXX.hd"
+        )
+        val values = arrayOf(
+            DeviceTypeDetector.STREAM_PROFILE_VIDEO_HD,
+            DeviceTypeDetector.STREAM_PROFILE_VIDEO_SD,
+            DeviceTypeDetector.STREAM_PROFILE_PCM_HD
+        )
+        val current = DeviceTypeDetector.getStreamProfile(this)
+        val checked = values.indexOf(current).coerceAtLeast(0)
+
+        val profileDialog = MaterialAlertDialogBuilder(this, R.style.MyAlertDialogTheme)
+            .setTitle("Pilih Profil Stream Kamera")
+            .setSingleChoiceItems(options, checked) { dialog, which ->
+                prefs.edit().putString(DeviceTypeDetector.KEY_STREAM_PROFILE, values[which]).apply()
+                tvStreamProfileVal.text = DeviceTypeDetector.getStreamProfileSummary(this)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Batal", null)
+            .create()
+        profileDialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog_custom)
+        profileDialog.show()
     }
 
     private fun runCameraStreamDiagnostics() {

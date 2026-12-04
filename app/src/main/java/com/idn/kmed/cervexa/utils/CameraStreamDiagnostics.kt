@@ -85,6 +85,7 @@ object CameraStreamDiagnostics {
         val avgIdrIntervalMs: Long,
         val avgIdrPackets: Int,
         val maxIdrPackets: Int,
+        val resolution: String?,
         val sampleGaps: List<String>
     ) {
         val bitrateMbps: Double
@@ -130,6 +131,7 @@ object CameraStreamDiagnostics {
         private var totalIdrPackets = 0
         private var maxIdrPackets = 0
         private val idrTimestampsMs = mutableListOf<Long>()
+        private var detectedResolution: String? = null
 
         private val sampleGaps = mutableListOf<String>()
 
@@ -217,6 +219,7 @@ object CameraStreamDiagnostics {
                 avgIdrIntervalMs = avgIdrInterval,
                 avgIdrPackets = avgIdrPkts,
                 maxIdrPackets = maxIdrPackets,
+                resolution = detectedResolution,
                 sampleGaps = sampleGaps.toList()
             )
         }
@@ -224,6 +227,11 @@ object CameraStreamDiagnostics {
         private fun inspectVideoPayload(pkt: UdpRtpReorderBuffer.BufferedRtpPacket) {
             if (pkt.payloadLength <= 0) return
             val b0 = pkt.payload[0].toInt() and 0x1F
+            if (b0 == VideoCodecUtils.NAL_SPS.toInt() && detectedResolution == null) {
+                parseH264SpsDimensions(pkt.payload, 0, pkt.payloadLength)?.let { (w, h) ->
+                    detectedResolution = "${w}x${h}"
+                }
+            }
             if (b0 == VideoCodecUtils.NAL_IDR_SLICE.toInt()) {
                 // Single-NAL IDR
                 if (inIdrFrame) finalizeIdr()
@@ -335,14 +343,15 @@ object CameraStreamDiagnostics {
         sb.appendLine("=== DIAGNOSTIK STREAM KAMERA MS2 ===")
         sb.appendLine("Perangkat : ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT})")
         sb.appendLine("Engine    : ${DeviceTypeDetector.getStreamEngineSummary(context)}")
+        sb.appendLine("Profil URL: ${DeviceTypeDetector.getStreamProfileSummary(context)}")
         sb.appendLine("HW Decoder: ${if (DeviceTypeDetector.isHwDecoderEnabled(context)) "ON" else "OFF"}")
         sb.appendLine("Wi-Fi     : ${readWifiDetailedInfo(context)}")
         sb.appendLine("Bluetooth : ${readBluetoothStatus(context)}")
         sb.appendLine("Net Kamera: ${if (camNet != null) "Terdeteksi ($camNet)" else "Tidak terikat khusus (pakai default)"}")
         sb.appendLine()
 
-        // 1. Scan Port TCP Kamera
-        onProgress("1/3 Memindai port kamera 192.168.1.1...")
+        // 1. Scan Port TCP Kamera + Probe HTTP & Jieli CTP 3333
+        onProgress("1/4 Memindai port kamera & protokol Jieli 3333...")
         val openPorts = mutableListOf<Int>()
         for (port in CANDIDATE_PORTS) {
             if (isTcpPortOpen(camNet, CAMERA_HOST, port, 450)) {
@@ -363,6 +372,10 @@ object CameraStreamDiagnostics {
                 sb.appendLine("HTTP:$httpPort -> $httpProbe")
             }
         }
+        if (openPorts.contains(3333)) {
+            val ctpProbe = probeJieliCtpPort3333(camNet, CAMERA_HOST, 3333)
+            sb.appendLine("CTP:3333  -> $ctpProbe")
+        }
         sb.appendLine()
 
         if (!openPorts.contains(RTSP_PORT)) {
@@ -371,20 +384,20 @@ object CameraStreamDiagnostics {
         }
 
         // 2. Uji Endpoint RTSP Alternatif (DESCRIBE)
-        onProgress("2/3 Mengecek endpoint RTSP alternatif (SD / MJPEG / HD)...")
+        onProgress("2/4 Mengecek endpoint RTSP alternatif (SD / MJPEG / HD)...")
         sb.appendLine("--- 2. ENDPOINT RTSP (DESCRIBE) ---")
-        var defaultSdp: SdpSummary? = null
+        val sdpByPath = LinkedHashMap<String, SdpSummary>()
         var publicMethods = "-"
         for (path in CANDIDATE_RTSP_PATHS) {
             val res = probeRtspDescribe(camNet, CAMERA_HOST, RTSP_PORT, path)
             val icon = if (res.statusCode == 200) "OK" else "NO"
             sb.appendLine("[$icon ${res.statusCode}] $path -> ${res.summary}")
-            if (path == DEFAULT_PATH && res.sdp != null) {
-                defaultSdp = res.sdp
+            if (res.statusCode == 200 && res.sdp != null) {
+                sdpByPath[path] = res.sdp
             }
         }
 
-        // OPTIONS pada stream utama
+        val defaultSdp = sdpByPath[DEFAULT_PATH]
         publicMethods = probeRtspOptions(camNet, CAMERA_HOST, RTSP_PORT, DEFAULT_PATH)
         sb.appendLine("OPTIONS Public: $publicMethods")
         if (defaultSdp != null) {
@@ -395,16 +408,29 @@ object CameraStreamDiagnostics {
         }
         sb.appendLine()
 
-        // 3. Probe Live RTP UDP 5 Detik pada stream utama (video-only)
-        onProgress("3/3 Mengukur packet loss & IDR selama 5 detik (jangan keluar)...")
-        sb.appendLine("--- 3. UJI LIVE RTP UDP 5 DETIK (VIDEO ONLY) ---")
+        // 3. Perbandingan Live RTP UDP: HD Video-Only vs SD Video-Only (masing-masing 3,5 detik)
         WifiMonitor.acquireLowLatencyWifiLock(context)
-        val udpReport = try {
-            runUdpRtpProbe(camNet, CAMERA_HOST, RTSP_PORT, DEFAULT_PATH, defaultSdp, 5000L)
+        try {
+            val hdPath = if (sdpByPath.containsKey("/264_rt/XXX.hd")) "/264_rt/XXX.hd" else DEFAULT_PATH
+            onProgress("3/4 Mengukur $hdPath (3,5 dtk — boleh gerakkan kamera)...")
+            sb.appendLine("--- 3A. UJI LIVE UDP HD ($hdPath, 3.5 DETIK) ---")
+            sb.appendLine(runUdpRtpProbe(camNet, CAMERA_HOST, RTSP_PORT, hdPath, sdpByPath[hdPath], 3500L))
+            sb.appendLine()
+
+            val sdPath = when {
+                sdpByPath.containsKey("/264_rt/XXX.sd") -> "/264_rt/XXX.sd"
+                sdpByPath.containsKey("/264_pcm_rt/XXX.sd") -> "/264_pcm_rt/XXX.sd"
+                else -> null
+            }
+            if (sdPath != null) {
+                runCatching { Thread.sleep(250L) }
+                onProgress("4/4 Mengukur $sdPath (3,5 dtk — boleh gerakkan kamera)...")
+                sb.appendLine("--- 3B. UJI LIVE UDP SD ($sdPath, 3.5 DETIK) ---")
+                sb.appendLine(runUdpRtpProbe(camNet, CAMERA_HOST, RTSP_PORT, sdPath, sdpByPath[sdPath], 3500L))
+            }
         } finally {
             WifiMonitor.releaseLowLatencyWifiLock()
         }
-        sb.appendLine(udpReport)
 
         sb.toString().trimEnd()
     }
@@ -582,6 +608,7 @@ object CameraStreamDiagnostics {
 
             val stats = analyzer.finish(System.currentTimeMillis())
             val outSb = StringBuilder()
+            outSb.appendLine("Resolusi  : ${stats.resolution ?: "(SPS belum tertangkap)"}")
             outSb.appendLine("Session   : ${rawSession.ifBlank { "-" }}")
             outSb.appendLine("Transport : ${setupTransportResp.ifBlank { "-" }}")
             outSb.appendLine(
@@ -608,7 +635,7 @@ object CameraStreamDiagnostics {
                     outSb.appendLine("  - $g")
                 }
             } else {
-                outSb.appendLine("Contoh Gap: Tidak ada gap (0 loss selama 5 detik!)")
+                outSb.appendLine("Contoh Gap: Tidak ada gap (0 loss!)")
             }
             return outSb.toString().trimEnd()
         } catch (e: Exception) {
@@ -738,6 +765,264 @@ object CameraStreamDiagnostics {
                 }
             }
             else -> "NAL($nalType)"
+        }
+    }
+
+    data class JieliCtpFrame(
+        val topic: String,
+        val jsonPayload: String
+    )
+
+    /**
+     * Membangun paket protokol kontrol Jieli CTP ("CTP:" + uint16LE topicLen + topic + uint32LE jsonLen + json).
+     */
+    fun buildJieliCtpPacket(topic: String, jsonPayload: String): ByteArray {
+        val topicBytes = topic.toByteArray(StandardCharsets.UTF_8)
+        val jsonBytes = jsonPayload.toByteArray(StandardCharsets.UTF_8)
+        val out = ByteArray(4 + 2 + topicBytes.size + 4 + jsonBytes.size)
+        out[0] = 'C'.code.toByte()
+        out[1] = 'T'.code.toByte()
+        out[2] = 'P'.code.toByte()
+        out[3] = ':'.code.toByte()
+        out[4] = (topicBytes.size and 0xFF).toByte()
+        out[5] = ((topicBytes.size ushr 8) and 0xFF).toByte()
+        System.arraycopy(topicBytes, 0, out, 6, topicBytes.size)
+        val lenPos = 6 + topicBytes.size
+        out[lenPos] = (jsonBytes.size and 0xFF).toByte()
+        out[lenPos + 1] = ((jsonBytes.size ushr 8) and 0xFF).toByte()
+        out[lenPos + 2] = ((jsonBytes.size ushr 16) and 0xFF).toByte()
+        out[lenPos + 3] = ((jsonBytes.size ushr 24) and 0xFF).toByte()
+        System.arraycopy(jsonBytes, 0, out, lenPos + 4, jsonBytes.size)
+        return out
+    }
+
+    /**
+     * Mengekstrak daftar frame Jieli CTP ("CTP:") dari stream byte TCP port 3333.
+     */
+    fun parseJieliCtpFrames(raw: ByteArray): List<JieliCtpFrame> {
+        val frames = mutableListOf<JieliCtpFrame>()
+        var idx = 0
+        while (idx + 10 <= raw.size) {
+            if (raw[idx] != 'C'.code.toByte() ||
+                raw[idx + 1] != 'T'.code.toByte() ||
+                raw[idx + 2] != 'P'.code.toByte() ||
+                raw[idx + 3] != ':'.code.toByte()
+            ) {
+                idx++
+                continue
+            }
+            val topicLen = (raw[idx + 4].toInt() and 0xFF) or ((raw[idx + 5].toInt() and 0xFF) shl 8)
+            val lenPos = idx + 6 + topicLen
+            if (topicLen <= 0 || topicLen > 128 || lenPos + 4 > raw.size) {
+                idx++
+                continue
+            }
+            val payloadLen = (raw[lenPos].toInt() and 0xFF) or
+                ((raw[lenPos + 1].toInt() and 0xFF) shl 8) or
+                ((raw[lenPos + 2].toInt() and 0xFF) shl 16) or
+                ((raw[lenPos + 3].toInt() and 0xFF) shl 24)
+            if (payloadLen < 0 || payloadLen > 65536 || lenPos + 4 + payloadLen > raw.size) {
+                idx++
+                continue
+            }
+            val topic = String(raw, idx + 6, topicLen, StandardCharsets.UTF_8)
+            val json = if (payloadLen > 0) {
+                String(raw, lenPos + 4, payloadLen, StandardCharsets.UTF_8)
+            } else {
+                ""
+            }
+            frames.add(JieliCtpFrame(topic, json))
+            idx = lenPos + 4 + payloadLen
+        }
+        return frames
+    }
+
+    private fun probeJieliCtpPort3333(net: Network?, host: String, port: Int): String {
+        return runCatching {
+            openBoundTcpSocket(net, host, port, 800).use { sock ->
+                sock.soTimeout = 300
+                val inp = sock.getInputStream()
+                val out = sock.getOutputStream()
+                val collected = ByteArrayOutputStream()
+                val tmp = ByteArray(2048)
+
+                // Baca greeting awal bila kamera langsung mengirim paket saat connect
+                runCatching {
+                    val n0 = inp.read(tmp)
+                    if (n0 > 0) collected.write(tmp, 0, n0)
+                }
+
+                // Kirim handshake standar Jieli DVRunning2 (APP_ACCESS + query VIDEO_PARAM)
+                out.write(buildJieliCtpPacket("APP_ACCESS", """{"op":"PUT","param":{"type":"0","ver":"10100"}}"""))
+                out.write(buildJieliCtpPacket("VIDEO_PARAM", """{"op":"GET"}"""))
+                out.flush()
+
+                val deadline = System.currentTimeMillis() + 750L
+                while (System.currentTimeMillis() < deadline && collected.size() < 16384) {
+                    try {
+                        val n = inp.read(tmp)
+                        if (n <= 0) break
+                        collected.write(tmp, 0, n)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    }
+                }
+
+                val raw = collected.toByteArray()
+                if (raw.isEmpty()) {
+                    "Terbuka, tidak ada balasan CTP (silent)"
+                } else {
+                    val ctpFrames = parseJieliCtpFrames(raw)
+                    if (ctpFrames.isNotEmpty()) {
+                        ctpFrames.take(6).joinToString(" | ") { "${it.topic}:${it.jsonPayload.take(80)}" }
+                    } else {
+                        val hex = raw.take(24).joinToString(" ") { String.format(Locale.US, "%02X", it) }
+                        "Non-CTP (${raw.size}B): $hex"
+                    }
+                }
+            }
+        }.getOrElse { "Gagal: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    /**
+     * Pure-Kotlin ISO/IEC 14496-10 H.264 SPS parser untuk membaca resolusi piksel nyata (width x height)
+     * langsung dari paket RTP NAL_SPS (tanpa ketergantungan Android runtime agar aman di JVM unit test).
+     */
+    fun parseH264SpsDimensions(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Pair<Int, Int>? {
+        if (length <= 4 || offset < 0 || offset + length > data.size) return null
+        var start = offset
+        val end = offset + length
+        if (start + 4 < end && data[start] == 0.toByte() && data[start + 1] == 0.toByte()) {
+            if (data[start + 2] == 1.toByte()) start += 3
+            else if (data[start + 2] == 0.toByte() && data[start + 3] == 1.toByte()) start += 4
+        }
+        if (start >= end || (data[start].toInt() and 0x1F) != 7) return null
+
+        // Unescape emulation prevention bytes (0x00 0x00 0x03 -> 0x00 0x00)
+        val rbsp = ByteArray(end - (start + 1))
+        var rbspLen = 0
+        var zeroCount = 0
+        for (i in (start + 1) until end) {
+            val b = data[i].toInt() and 0xFF
+            if (zeroCount == 2 && b == 0x03) {
+                zeroCount = 0
+                continue
+            }
+            rbsp[rbspLen++] = b.toByte()
+            zeroCount = if (b == 0) zeroCount + 1 else 0
+        }
+        if (rbspLen < 4) return null
+
+        var bitPos = 0
+        val totalBits = rbspLen * 8
+
+        fun readBits(n: Int): Int {
+            if (n == 0) return 0
+            if (bitPos + n > totalBits) throw IndexOutOfBoundsException()
+            var res = 0
+            repeat(n) {
+                val byteIdx = bitPos ushr 3
+                val bitIdx = 7 - (bitPos and 7)
+                res = (res shl 1) or ((rbsp[byteIdx].toInt() ushr bitIdx) and 1)
+                bitPos++
+            }
+            return res
+        }
+
+        fun readUE(): Int {
+            var zeros = 0
+            while (bitPos < totalBits && readBits(1) == 0) {
+                zeros++
+                if (zeros > 30) throw IndexOutOfBoundsException()
+            }
+            return if (zeros == 0) 0 else ((1 shl zeros) - 1 + readBits(zeros))
+        }
+
+        fun readSE(): Int {
+            val codeNum = readUE()
+            val absVal = (codeNum + 1) ushr 1
+            return if ((codeNum and 1) == 1) absVal else -absVal
+        }
+
+        return try {
+            val profileIdc = readBits(8)
+            readBits(8) // constraint flags
+            readBits(8) // level_idc
+            readUE() // seq_parameter_set_id
+
+            var chromaFormatIdc = 1
+            var separateColourPlane = 0
+            if (profileIdc in intArrayOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)) {
+                chromaFormatIdc = readUE()
+                if (chromaFormatIdc == 3) {
+                    separateColourPlane = readBits(1)
+                }
+                readUE() // bit_depth_luma_minus8
+                readUE() // bit_depth_chroma_minus8
+                readBits(1) // qpprime_y_zero_transform_bypass_flag
+                val seqScalingMatrixPresent = readBits(1)
+                if (seqScalingMatrixPresent == 1) {
+                    val listCount = if (chromaFormatIdc != 3) 8 else 12
+                    for (i in 0 until listCount) {
+                        if (readBits(1) == 1) {
+                            val sizeOfScalingList = if (i < 6) 16 else 64
+                            var lastScale = 8
+                            var nextScale = 8
+                            for (j in 0 until sizeOfScalingList) {
+                                if (nextScale != 0) {
+                                    val deltaScale = readSE()
+                                    nextScale = (lastScale + deltaScale + 256) % 256
+                                }
+                                lastScale = if (nextScale == 0) lastScale else nextScale
+                            }
+                        }
+                    }
+                }
+            }
+
+            readUE() // log2_max_frame_num_minus4
+            when (readUE()) { // pic_order_cnt_type
+                0 -> readUE() // log2_max_pic_order_cnt_lsb_minus4
+                1 -> {
+                    readBits(1)
+                    readSE()
+                    readSE()
+                    val cycle = readUE()
+                    repeat(cycle) { readSE() }
+                }
+            }
+            readUE() // max_num_ref_frames
+            readBits(1) // gaps_in_frame_num_value_allowed_flag
+
+            val picWidthInMbsMinus1 = readUE()
+            val picHeightInMapUnitsMinus1 = readUE()
+            val frameMbsOnlyFlag = readBits(1)
+            if (frameMbsOnlyFlag == 0) {
+                readBits(1) // mb_adaptive_frame_field_flag
+            }
+            readBits(1) // direct_8x8_inference_flag
+            val frameCroppingFlag = readBits(1)
+            var cropLeft = 0
+            var cropRight = 0
+            var cropTop = 0
+            var cropBottom = 0
+            if (frameCroppingFlag == 1) {
+                cropLeft = readUE()
+                cropRight = readUE()
+                cropTop = readUE()
+                cropBottom = readUE()
+            }
+
+            val subWidthC = if (chromaFormatIdc == 1 || chromaFormatIdc == 2) 2 else 1
+            val subHeightC = if (chromaFormatIdc == 1) 2 else 1
+            val cropUnitX = if (chromaFormatIdc == 0 || separateColourPlane == 1) 1 else subWidthC
+            val cropUnitY = (if (chromaFormatIdc == 0 || separateColourPlane == 1) 1 else subHeightC) * (2 - frameMbsOnlyFlag)
+
+            val width = (picWidthInMbsMinus1 + 1) * 16 - cropUnitX * (cropLeft + cropRight)
+            val height = (2 - frameMbsOnlyFlag) * (picHeightInMapUnitsMinus1 + 1) * 16 - cropUnitY * (cropTop + cropBottom)
+            if (width in 64..8192 && height in 64..8192) Pair(width, height) else null
+        } catch (_: Exception) {
+            null
         }
     }
 }

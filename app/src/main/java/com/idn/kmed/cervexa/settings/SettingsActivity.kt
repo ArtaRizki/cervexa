@@ -9,14 +9,20 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.idn.kmed.cervexa.R
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.view.View
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
+import com.idn.kmed.cervexa.utils.CameraStreamDiagnostics
 import com.idn.kmed.cervexa.utils.DeviceTypeDetector
 import com.idn.kmed.cervexa.utils.PrintBridgeClient
 import com.idn.kmed.cervexa.utils.StorageUtils
@@ -28,6 +34,10 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swAppTimestamp: MaterialSwitch
     private lateinit var rowStreamEngine: LinearLayout
     private lateinit var tvStreamEngineVal: TextView
+    private lateinit var rowCameraDiag: LinearLayout
+    private lateinit var tvCameraDiagStatus: TextView
+    private lateinit var pbCameraDiag: ProgressBar
+    private var isCameraDiagRunning: Boolean = false
     private lateinit var tvRotVal: TextView
     private lateinit var rowRot: LinearLayout
     private var rot: Int = 0
@@ -64,6 +74,11 @@ class SettingsActivity : AppCompatActivity() {
 
         tvStreamEngineVal.text = DeviceTypeDetector.getStreamEngineSummary(this)
         rowStreamEngine.setOnClickListener { showStreamEnginePicker() }
+
+        rowCameraDiag = findViewById(R.id.rowCameraDiag)
+        tvCameraDiagStatus = findViewById(R.id.tvCameraDiagStatus)
+        pbCameraDiag = findViewById(R.id.pbCameraDiag)
+        rowCameraDiag.setOnClickListener { runCameraStreamDiagnostics() }
 
         // Load nilai awal Hardware & Rotasi
         val useHw = DeviceTypeDetector.isHwDecoderEnabled(this)
@@ -186,6 +201,67 @@ class SettingsActivity : AppCompatActivity() {
             .create()
         engineDialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog_custom)
         engineDialog.show()
+    }
+
+    private fun runCameraStreamDiagnostics() {
+        if (isCameraDiagRunning) return
+        isCameraDiagRunning = true
+        rowCameraDiag.isEnabled = false
+        pbCameraDiag.visibility = View.VISIBLE
+        tvCameraDiagStatus.text = "Memulai diagnostik kamera..."
+        tvCameraDiagStatus.setTextColor(Color.parseColor("#2563EB"))
+
+        lifecycleScope.launch {
+            val report = runCatching {
+                CameraStreamDiagnostics.runFullDiagnostics(this@SettingsActivity) { stepMsg ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            tvCameraDiagStatus.text = stepMsg
+                        }
+                    }
+                }
+            }.getOrElse { err ->
+                "Diagnostik gagal: ${err.message ?: err.javaClass.simpleName}"
+            }
+
+            isCameraDiagRunning = false
+            if (isFinishing || isDestroyed) return@launch
+            rowCameraDiag.isEnabled = true
+            pbCameraDiag.visibility = View.GONE
+            tvCameraDiagStatus.text = "Diagnostik selesai — ketuk untuk jalankan ulang."
+            tvCameraDiagStatus.setTextColor(Color.parseColor("#10B981"))
+
+            showCameraDiagReportDialog(report)
+        }
+    }
+
+    private fun showCameraDiagReportDialog(report: String) {
+        val density = resources.displayMetrics.density
+        val padH = (16 * density).toInt()
+        val padV = (12 * density).toInt()
+        val tv = TextView(this).apply {
+            text = report
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#111827"))
+            setTextIsSelectable(true)
+            setPadding(padH, padV, padH, padV)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(tv)
+        }
+        val dialog = MaterialAlertDialogBuilder(this, R.style.MyAlertDialogTheme)
+            .setTitle("Hasil Diagnostik Kamera MS2")
+            .setView(scroll)
+            .setPositiveButton("Salin Laporan") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Cervexa Camera Diagnostics", report))
+                Toast.makeText(this, "Laporan disalin — tinggal tempel di WhatsApp", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Tutup", null)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog_custom)
+        dialog.show()
     }
 
     private fun showRotationPicker(current: Int) {

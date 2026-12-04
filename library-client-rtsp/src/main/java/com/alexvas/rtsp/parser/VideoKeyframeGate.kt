@@ -118,12 +118,12 @@ class VideoKeyframeGate(
             }
 
             VideoCodecUtils.NAL_IDR_SLICE -> {
-                val wasWaiting = waitingForKeyFrame
                 unlockOnCleanKeyFrame()
 
+                // ponytail: always prepend cached SPS+PPS (~26B) so every IDR is self-contained after MediaCodec.flush()
                 val sps = cachedSps
                 val pps = cachedPps
-                val out = if ((wasWaiting || freshCodecConfig) && sps != null && pps != null) {
+                val out = if (sps != null && pps != null) {
                     freshCodecConfig = false
                     combine(sps, pps, pendingAud, pendingSei, nalUnit)
                 } else if (pendingAud.isNotEmpty() || pendingSei.isNotEmpty()) {
@@ -189,13 +189,12 @@ class VideoKeyframeGate(
             VideoCodecUtils.H265_NAL_IDR_W_RADL,
             VideoCodecUtils.H265_NAL_IDR_N_LP,
             VideoCodecUtils.H265_NAL_CRA_NUT -> {
-                val wasWaiting = waitingForKeyFrame
                 unlockOnCleanKeyFrame()
 
                 val vps = cachedVps
                 val sps = cachedSps
                 val pps = cachedPps
-                val out = if ((wasWaiting || freshCodecConfig) && sps != null && pps != null) {
+                val out = if (sps != null && pps != null) {
                     freshCodecConfig = false
                     if (vps != null) {
                         combine(vps, sps, pps, pendingAud, pendingSei, nalUnit)

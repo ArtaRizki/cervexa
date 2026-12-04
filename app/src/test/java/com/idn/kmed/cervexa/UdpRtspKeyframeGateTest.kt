@@ -261,4 +261,60 @@ class UdpRtspKeyframeGateTest : StringSpec({
         gaps shouldBe 0
         delivered shouldBe (100..131).toList()
     }
+
+    "UdpRtpReorderBuffer resyncs on backward sequence reset or SSRC change while ignoring normal duplicates" {
+        val reorder = UdpRtpReorderBuffer(maxBufferedPackets = 16, maxWaitMs = 20L)
+        val delivered = mutableListOf<Int>()
+        var gapEvents = 0
+        val cb = object : UdpRtpReorderBuffer.DeliveryCallback {
+            override fun onSequenceGap(droppedCount: Int) { gapEvents++ }
+            override fun onPacketReady(packet: UdpRtpReorderBuffer.BufferedRtpPacket) {
+                delivered.add(packet.header.sequenceNumber)
+            }
+        }
+
+        fun makeBufferedWithSsrc(seq: Int, ssrc: Long, arrivalMs: Long): UdpRtpReorderBuffer.BufferedRtpPacket {
+            val raw = makeRtpPacket(seq = seq, payload = byteArrayOf(1))
+            raw[8] = ((ssrc ushr 24) and 0xFF).toByte()
+            raw[9] = ((ssrc ushr 16) and 0xFF).toByte()
+            raw[10] = ((ssrc ushr 8) and 0xFF).toByte()
+            raw[11] = (ssrc and 0xFF).toByte()
+            val hdr = RtpHeaderParser.parseUdpPacket(raw, raw.size)!!
+            return UdpRtpReorderBuffer.BufferedRtpPacket(hdr, byteArrayOf(1), 1, arrivalMs)
+        }
+
+        reorder.push(makeBufferedWithSsrc(500, 0x11112222L, 100L), cb)
+        reorder.push(makeBufferedWithSsrc(501, 0x11112222L, 105L), cb)
+        // Genuine duplicate (diff = -1) is ignored
+        reorder.push(makeBufferedWithSsrc(501, 0x11112222L, 106L), cb)
+        gapEvents shouldBe 0
+        delivered shouldBe listOf(500, 501)
+
+        // Large backward jump (diff = -492 < -128) resyncs immediately instead of dropping forever
+        reorder.push(makeBufferedWithSsrc(10, 0x11112222L, 120L), cb)
+        reorder.push(makeBufferedWithSsrc(11, 0x11112222L, 125L), cb)
+        gapEvents shouldBe 1
+        delivered shouldBe listOf(500, 501, 10, 11)
+
+        // SSRC change resyncs even if seq happens to look slightly behind
+        reorder.push(makeBufferedWithSsrc(5, 0x9999AAAAL, 140L), cb)
+        gapEvents shouldBe 2
+        delivered shouldBe listOf(500, 501, 10, 11, 5)
+    }
+
+    "VideoKeyframeGate always prepends SPS+PPS on consecutive IDRs so MediaCodec.flush recovery is self-contained" {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
+        val idrSlice = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte())
+        val gate = VideoKeyframeGate(initialSps = sps, initialPps = pps)
+
+        val idr1 = gate.processNalUnit(idrSlice, false, nowMs = 1000L)
+        idr1.shouldNotBeNull()
+        idr1.size shouldBe sps.size + pps.size + idrSlice.size
+
+        // Second IDR with zero packet loss still carries SPS+PPS for safe MediaCodec.flush() recovery
+        val idr2 = gate.processNalUnit(idrSlice, false, nowMs = 2080L)
+        idr2.shouldNotBeNull()
+        idr2.size shouldBe sps.size + pps.size + idrSlice.size
+    }
 })

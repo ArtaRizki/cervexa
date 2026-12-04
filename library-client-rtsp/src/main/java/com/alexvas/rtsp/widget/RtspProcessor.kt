@@ -142,8 +142,10 @@ class RtspProcessor(
 
         override fun onRtspConnected(sdpInfo: SdpInfo) {
             if (DEBUG) Log.v(TAG, "onRtspConnected()")
+            lastFlushedUdpDropCount = 0L
             if (sdpInfo.videoTrack != null) {
                 videoFrameQueue.clear()
+                videoFrameQueue.consumeDecoderFlushNeeded()
                 when (sdpInfo.videoTrack?.videoCodec) {
                     RtspClient.VIDEO_CODEC_H264 -> videoMimeType = MediaFormat.MIMETYPE_VIDEO_AVC
                     RtspClient.VIDEO_CODEC_H265 -> videoMimeType = MediaFormat.MIMETYPE_VIDEO_HEVC
@@ -217,6 +219,7 @@ class RtspProcessor(
         }
 
         private var framesPerGop = 0
+        private var lastFlushedUdpDropCount = 0L
 
         override fun onRtspVideoNalUnitReceived(data: ByteArray, offset: Int, length: Int, timestamp: Long) {
             if (DEBUG) Log.v(TAG, "onRtspVideoNalUnitReceived(data.size=${data.size}, length=$length, timestamp=$timestamp)")
@@ -273,12 +276,28 @@ class RtspProcessor(
                 }
             }
 
-            // Jika antrean frame sempat menumpuk saat jitter Wi-Fi, lompat langsung ke keyframe terbaru (live edge)
+            // Jika antrean frame sempat menumpuk saat jitter Wi-Fi, atau ada paket UDP jatuh di GOP sebelumnya,
+            // tandai flush decoder pada keyframe pemulihan agar c2.mtk.avc.decoder tidak menahan input buffer.
+            var needsFlush = false
             if (isKeyframe && videoFrameQueue.size > 2) {
                 videoFrameQueue.clear()
+                needsFlush = true
+            }
+            if (isKeyframe) {
+                val currentDrops = udpDroppedPackets
+                if (currentDrops > lastFlushedUdpDropCount) {
+                    lastFlushedUdpDropCount = currentDrops
+                    needsFlush = true
+                }
+            }
+            if (isKeyframe && needsFlush) {
+                videoFrame = videoFrame.copy(needsDecoderFlush = true)
+                videoFrameQueue.markDecoderFlushNeeded()
             }
             if (!videoFrameQueue.push(videoFrame) && isKeyframe) {
                 videoFrameQueue.clear()
+                videoFrame = videoFrame.copy(needsDecoderFlush = true)
+                videoFrameQueue.markDecoderFlushNeeded()
                 videoFrameQueue.push(videoFrame)
             }
             dataListener?.onRtspDataVideoNalUnitReceived(

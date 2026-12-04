@@ -401,4 +401,39 @@ object DeviceTypeDetector {
         if (isTvDevice(context)) return rawUrl
         return applyStreamProfileToUrl(rawUrl, getStreamProfile(context))
     }
+
+    /**
+     * Mengecek apakah frame berasal dari sub-stream SD anamorfik kamera Elikliv MS2 (640x480 / <16:9),
+     * yang merupakan hasil downscale sensor 16:9 (1280x720) tanpa metadata SAR di H.264 SPS.
+     */
+    fun isMs2AnamorphicSd(videoW: Int, videoH: Int, rtspUrl: String? = null): Boolean {
+        if (videoW !in 1..959 || videoH <= 0) return false
+        if (videoW * 9 >= videoH * 16) return false
+        return rtspUrl.isNullOrBlank() || MS2_PATH_REGEX.containsMatchIn(rtspUrl)
+    }
+
+    /**
+     * Menghasilkan Display Aspect Ratio (DAR) tampilan video agar sub-stream SD kamera MS2
+     * (/264_rt/XXX.sd, 640x480) tetap tampil 16:9 penuh (full view) tanpa margin kosong kiri-kanan,
+     * sementara stream non-MS2 atau stream dengan SAR eksplisit tetap proporsional sesuai aslinya.
+     */
+    fun resolveDisplayAspectRatio(
+        videoW: Int,
+        videoH: Int,
+        sarNum: Int = 0,
+        sarDen: Int = 0,
+        rtspUrl: String? = null
+    ): Float {
+        if (videoW <= 0 || videoH <= 0) return 16f / 9f
+        var vW = videoW.toFloat()
+        val vH = videoH.toFloat()
+        if ((sarNum > 1 || sarDen > 1) && sarNum > 0 && sarDen > 0) {
+            vW = vW * sarNum / sarDen
+            return vW / vH
+        }
+        if (isMs2AnamorphicSd(videoW, videoH, rtspUrl)) {
+            return 16f / 9f
+        }
+        return vW / vH
+    }
 }

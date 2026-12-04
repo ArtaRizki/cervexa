@@ -29,6 +29,7 @@ class UdpRtpReorderBuffer(
     private val pending = HashMap<Int, BufferedRtpPacket>(32)
     private var initialized = false
     private var nextExpectedSeq = 0
+    private var lastSsrc: Long = 0L
 
     var totalDroppedPackets: Long = 0L
         private set
@@ -37,17 +38,32 @@ class UdpRtpReorderBuffer(
         pending.clear()
         initialized = false
         nextExpectedSeq = 0
+        lastSsrc = 0L
     }
 
     fun push(packet: BufferedRtpPacket, callback: DeliveryCallback) {
         val seq = packet.header.sequenceNumber and 0xFFFF
+        val pktSsrc = packet.header.ssrc
 
         if (!initialized) {
             initialized = true
+            lastSsrc = pktSsrc
             nextExpectedSeq = (seq + 1) and 0xFFFF
             callback.onPacketReady(packet)
             return
         }
+
+        // Sender restarted RTP stream with a new SSRC -> resync immediately
+        if (pktSsrc != 0L && lastSsrc != 0L && pktSsrc != lastSsrc) {
+            pending.clear()
+            lastSsrc = pktSsrc
+            totalDroppedPackets++
+            callback.onSequenceGap(MAX_RESYNC_JUMP)
+            nextExpectedSeq = (seq + 1) and 0xFFFF
+            callback.onPacketReady(packet)
+            return
+        }
+        if (pktSsrc != 0L) lastSsrc = pktSsrc
 
         val diff = seqDiff(seq, nextExpectedSeq)
 
@@ -61,7 +77,16 @@ class UdpRtpReorderBuffer(
         }
 
         if (diff < 0) {
-            // Stale or duplicate packet already passed
+            // Large backward jump means camera reset RTP sequence counter -> resync instead of dropping forever
+            if (diff < -MAX_BACKWARD_STALE) {
+                pending.clear()
+                totalDroppedPackets++
+                callback.onSequenceGap(MAX_RESYNC_JUMP)
+                nextExpectedSeq = (seq + 1) and 0xFFFF
+                callback.onPacketReady(packet)
+                return
+            }
+            // Genuine stale or duplicate packet already passed
             flushExpiredIfNeeded(packet.arrivalMs, callback)
             return
         }
@@ -143,6 +168,7 @@ class UdpRtpReorderBuffer(
 
     companion object {
         private const val MAX_RESYNC_JUMP = 512
+        private const val MAX_BACKWARD_STALE = 128
 
         /** Signed 16-bit sequence delta (a - b) in [-32768, 32767]. */
         fun seqDiff(a: Int, b: Int): Int {

@@ -1,8 +1,10 @@
 package com.idn.kmed.cervexa
 
+import com.idn.kmed.cervexa.utils.DeviceTypeDetector
 import com.idn.kmed.cervexa.utils.StorageUtils
 import com.idn.kmed.cervexa.utils.WifiMonitor
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.floats.plusOrMinus
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldMatch
 
@@ -18,5 +20,21 @@ class OverlayAndWifiLogicTest : StringSpec({
         WifiMonitor.isCameraSsid("KlinikWiFi_5G") shouldBe false
         WifiMonitor.isCameraSsid("<unknown ssid>") shouldBe false
         WifiMonitor.isCameraSsid(null) shouldBe false
+    }
+
+    "resolveDisplayAspectRatio expands MS2 anamorphic SD 640x480 to full-view 16:9 without distorting non-MS2 4:3" {
+        DeviceTypeDetector.isMs2AnamorphicSd(640, 480, "rtsp://192.168.1.1:554/264_rt/XXX.sd") shouldBe true
+        DeviceTypeDetector.isMs2AnamorphicSd(1280, 720, "rtsp://192.168.1.1:554/264_rt/XXX.hd") shouldBe false
+        DeviceTypeDetector.isMs2AnamorphicSd(640, 480, "rtsp://10.0.0.5:554/live/cam1") shouldBe false
+
+        DeviceTypeDetector.resolveDisplayAspectRatio(
+            640, 480, 0, 0, "rtsp://192.168.1.1:554/264_rt/XXX.sd"
+        ) shouldBe ((16f / 9f) plusOrMinus 0.001f)
+        DeviceTypeDetector.resolveDisplayAspectRatio(
+            640, 480, 1, 1, "rtsp://192.168.1.1:554/264_pcm_rt/XXX.sd"
+        ) shouldBe ((16f / 9f) plusOrMinus 0.001f)
+        DeviceTypeDetector.resolveDisplayAspectRatio(
+            640, 480, 0, 0, "rtsp://10.0.0.5:554/live/cam1"
+        ) shouldBe ((4f / 3f) plusOrMinus 0.001f)
     }
 })

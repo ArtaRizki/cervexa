@@ -724,7 +724,9 @@ class VideoFragmentMobile : Fragment() {
                 } else {
                     VideoDecodeThread.DecoderType.SOFTWARE
                 }
-                experimentalUpdateSpsFrameWithLowLatencyParams = true
+                // Matikan mutasi byte SPS mid-stream (menambah 5 byte 0x00 & mengubah header 0x67->0x27);
+                // low-latency decoder sudah disetel aman lewat MediaFormat.KEY_LOW_LATENCY + vdec-lowlatency.
+                experimentalUpdateSpsFrameWithLowLatencyParams = false
                 statusListener = object : RtspStatusListener {
                     override fun onRtspStatusConnecting() {
                         activity?.runOnUiThread {
@@ -974,17 +976,17 @@ class VideoFragmentMobile : Fragment() {
                 val staleMs = now - maxOf(lastVideoFrameAtMs, liveStreamStartMs)
 
                 if (useRtspDirectEngine) {
-                    if (useRtspDirectUdpTransport && elapsedSinceStart > 5500L && !record.get()) {
-                        // Jaring pengaman jika stream benar-benar tertahan > 4,5 detik (~4 GOP terlewat):
+                    if (useRtspDirectUdpTransport && elapsedSinceStart > 5000L && !record.get()) {
+                        // Jaring pengaman bila soket UDP kamera diam > 3,5 detik (~3 GOP terlewat):
                         // lakukan Silent Fast Refresh tanpa layar hitam/spinner agar segera mendapat IDR baru.
-                        if (staleMs > 4500L && (now - lastSilentRefreshAtMs) > 8000L) {
+                        if (staleMs > 3500L && (now - lastSilentRefreshAtMs) > 6500L) {
                             lastSilentRefreshAtMs = now
                             Log.w(TAG, "[RTSP-Direct-Watchdog] Frame tertahan ${staleMs}ms -> Silent Fast Refresh")
                             withContext(Dispatchers.Main) {
                                 if (isAdded && isResumed) silentRefreshRtspDirectStream()
                             }
                             break
-                        } else if (staleMs > 8000L) {
+                        } else if (staleMs > 7000L) {
                             Log.w(TAG, "[RTSP-Direct-Watchdog] Tidak ada frame ${staleMs}ms -> full reconnect")
                             withContext(Dispatchers.Main) {
                                 if (isAdded && isResumed) {
@@ -1050,11 +1052,11 @@ class VideoFragmentMobile : Fragment() {
         }
         if (videoW <= 0 || videoH <= 0) return
 
-        var vW = videoW.toFloat()
-        val vH = videoH.toFloat()
-        if (sarNum > 0 && sarDen > 0) vW = vW * sarNum / sarDen
-
-        val vAspect = vW / vH
+        val activeUrl = context?.let { ctx ->
+            liveViewModel.rtspRequest.value?.let { DeviceTypeDetector.resolveStreamUrlForDevice(ctx, it) }
+        }
+        val vAspect = DeviceTypeDetector.resolveDisplayAspectRatio(videoW, videoH, sarNum, sarDen, activeUrl)
+        val isSdStream = DeviceTypeDetector.isMs2AnamorphicSd(videoW, videoH, activeUrl)
         val cAspect = cW.toFloat() / cH.toFloat()
         
         val (finalW, finalH) = if (cAspect > vAspect) {
@@ -1069,12 +1071,14 @@ class VideoFragmentMobile : Fragment() {
             it.gravity = android.view.Gravity.CENTER
         }
         // Sejajarkan posisi & ukuran font tvOverlayInfo + tvOverlayClock dengan frame video (mentok kiri/kanan bawah video)
+        // Pada stream SD (640x480), timestamp bawaan kamera mulai di ~50% lebar frame, sehingga maxLeftRatio dibatasi 46%
+        val maxLeftRatio = if (isSdStream && !showAppTimestamp) 0.46f else 0.55f
         val videoLeftOffset = ((cW - finalW) / 2f).coerceAtLeast(0f)
         val videoBottomOffset = ((cH - finalH) / 2f).coerceAtLeast(0f)
         val liveFontPx = (finalH * TEXT_SCALE).coerceIn(TEXT_MIN_PX, 64f)
         binding.tvOverlayInfo.translationX = videoLeftOffset
         binding.tvOverlayInfo.translationY = -videoBottomOffset
-        binding.tvOverlayInfo.maxWidth = (finalW * 0.56f).toInt()
+        binding.tvOverlayInfo.maxWidth = (finalW * maxLeftRatio).toInt()
         binding.tvOverlayInfo.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, liveFontPx)
         binding.tvOverlayClock.translationX = -videoLeftOffset
         binding.tvOverlayClock.translationY = -videoBottomOffset
@@ -1119,10 +1123,18 @@ class VideoFragmentMobile : Fragment() {
                 .show(); return
         }
 
-        val width =
-            ivVideoImageResolution.first.takeIf { it > 0 } ?: lastFrameSize.first.coerceAtLeast(640)
-        val height =
-            ivVideoImageResolution.second.takeIf { it > 0 } ?: lastFrameSize.second.coerceAtLeast(360)
+        val activeUrl = context?.let { ctx ->
+            liveViewModel.rtspRequest.value?.let { DeviceTypeDetector.resolveStreamUrlForDevice(ctx, it) }
+        }
+        val isAnamorphicSd = DeviceTypeDetector.isMs2AnamorphicSd(
+            ivVideoImageResolution.first,
+            ivVideoImageResolution.second,
+            activeUrl
+        )
+        val width = if (isAnamorphicSd) 1280 else
+            (ivVideoImageResolution.first.takeIf { it > 0 } ?: lastFrameSize.first.coerceAtLeast(640))
+        val height = if (isAnamorphicSd) 720 else
+            (ivVideoImageResolution.second.takeIf { it > 0 } ?: lastFrameSize.second.coerceAtLeast(360))
         val out = File(dir, "vid_${StorageUtils.timestampWIB()}.mp4")
         videoOutputFile = out
 
@@ -1351,6 +1363,7 @@ class VideoFragmentMobile : Fragment() {
         ensureOverlayTextSize(bitmap.height)
 
         val info = if (patientNrm.isEmpty()) patientRs else "$patientRs/$patientNrm"
+        val maxLeftRatio = if (ivVideoImageResolution.first in 1..959 && !showAppTimestamp) 0.46f else 0.55f
         StorageUtils.drawOverlayWatermarkRow(
             canvas = canvas,
             frameWidth = bitmap.width,
@@ -1358,7 +1371,8 @@ class VideoFragmentMobile : Fragment() {
             leftText = info,
             paintFill = paintText,
             paintStroke = paintTextStroke,
-            showRightTimestamp = showAppTimestamp
+            showRightTimestamp = showAppTimestamp,
+            maxLeftRatio = maxLeftRatio
         )
 
         // AI overlay is now handled by OverlayRenderer — no inline AI drawing here

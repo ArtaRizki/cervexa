@@ -54,13 +54,14 @@ object StorageUtils {
         paintFill: Paint,
         paintStroke: Paint,
         showRightTimestamp: Boolean,
-        rightText: String = if (showRightTimestamp) formatOverlayTimestamp() else ""
+        rightText: String = if (showRightTimestamp) formatOverlayTimestamp() else "",
+        maxLeftRatio: Float = 0.55f
     ) {
         val sideMargin = (frameWidth * 0.008f).coerceAtLeast(6f)
         val bottomMargin = (frameHeight * 0.012f).coerceAtLeast(8f)
         val baselineY = frameHeight - bottomMargin
 
-        var maxLeftW = (frameWidth * 0.55f - sideMargin).coerceAtLeast(0f)
+        var maxLeftW = (frameWidth * maxLeftRatio.coerceIn(0.25f, 0.80f) - sideMargin).coerceAtLeast(0f)
         if (showRightTimestamp && rightText.isNotBlank()) {
             val tsW = paintFill.measureText(rightText)
             val tsX = (frameWidth - sideMargin - tsW).coerceAtLeast(sideMargin)

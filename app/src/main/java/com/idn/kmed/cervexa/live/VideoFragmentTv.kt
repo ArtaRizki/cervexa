@@ -849,13 +849,15 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
                 }
             }, 100); return
         }
-        var videoW = (if (visibleWidth > 0) visibleWidth else width).toFloat()
-        var videoH = (if (visibleHeight > 0) visibleHeight else height).toFloat()
-        if (sarNum > 0 && sarDen > 0) videoW = videoW * sarNum / sarDen
-
-        val vAspect = videoW / videoH
+        val rawW = if (visibleWidth > 0) visibleWidth else width
+        val rawH = if (visibleHeight > 0) visibleHeight else height
+        val activeUrl = context?.let { ctx ->
+            liveViewModel.rtspRequest.value?.let { DeviceTypeDetector.resolveStreamUrlForDevice(ctx, it) }
+        }
+        val vAspect = DeviceTypeDetector.resolveDisplayAspectRatio(rawW, rawH, sarNum, sarDen, activeUrl)
+        val isSdStream = DeviceTypeDetector.isMs2AnamorphicSd(rawW, rawH, activeUrl)
         val cAspect = cW.toFloat() / cH.toFloat()
-        // Fit Center di portrait maupun landscape agar video selalu simetris tepat di tengah layar
+        // Fit Center di portrait maupun landscape agar video selalu simetris tepat di tengah layar (16:9 penuh pada MS2 HD & SD)
         val (finalW, finalH) = if (cAspect > vAspect) {
             (cH * vAspect).toInt() to cH
         } else {
@@ -867,16 +869,17 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         }
         runCatching {
             mediaPlayer?.vlcVout?.setWindowSize(finalW, finalH)
-            mediaPlayer?.aspectRatio = null
+            mediaPlayer?.aspectRatio = if (isSdStream) "16:9" else null
             mediaPlayer?.scale = 0f
         }
         // Sejajarkan posisi & ukuran font tvOverlayInfo + tvOverlayClock dengan frame video (mentok kiri/kanan bawah video)
+        val maxLeftRatio = if (isSdStream && !showAppTimestamp) 0.46f else 0.55f
         val videoLeftOffset = ((cW - finalW) / 2f).coerceAtLeast(0f)
         val videoBottomOffset = ((cH - finalH) / 2f).coerceAtLeast(0f)
         val liveFontPx = (finalH * TEXT_SCALE).coerceIn(TEXT_MIN_PX, 64f)
         binding.tvOverlayInfo.translationX = videoLeftOffset
         binding.tvOverlayInfo.translationY = -videoBottomOffset
-        binding.tvOverlayInfo.maxWidth = (finalW * 0.56f).toInt()
+        binding.tvOverlayInfo.maxWidth = (finalW * maxLeftRatio).toInt()
         binding.tvOverlayInfo.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, liveFontPx)
         binding.tvOverlayClock.translationX = -videoLeftOffset
         binding.tvOverlayClock.translationY = -videoBottomOffset
@@ -958,8 +961,16 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         videoOutputFile = out
 
         val isPureTvStb = DeviceTypeDetector.isTvDevice(requireContext())
-        val recW = if (isPureTvStb) REC_WIDTH else (ivVideoImageResolution.first.takeIf { it > 0 } ?: 1280)
-        val recH = if (isPureTvStb) REC_HEIGHT else (ivVideoImageResolution.second.takeIf { it > 0 } ?: 720)
+        val activeUrl = context?.let { ctx ->
+            liveViewModel.rtspRequest.value?.let { DeviceTypeDetector.resolveStreamUrlForDevice(ctx, it) }
+        }
+        val isAnamorphicSd = DeviceTypeDetector.isMs2AnamorphicSd(
+            ivVideoImageResolution.first,
+            ivVideoImageResolution.second,
+            activeUrl
+        )
+        val recW = if (isPureTvStb || isAnamorphicSd) REC_WIDTH else (ivVideoImageResolution.first.takeIf { it > 0 } ?: 1280)
+        val recH = if (isPureTvStb || isAnamorphicSd) REC_HEIGHT else (ivVideoImageResolution.second.takeIf { it > 0 } ?: 720)
 
         runCatching {
             recorder = RealtimeBitmapEncoder(
@@ -1112,6 +1123,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         ensureOverlayTextSize(bitmap.height)
 
         val info = if (patientNrm.isEmpty()) patientRs else "$patientRs/$patientNrm"
+        val maxLeftRatio = if (ivVideoImageResolution.first in 1..959 && !showAppTimestamp) 0.46f else 0.55f
         StorageUtils.drawOverlayWatermarkRow(
             canvas = canvas,
             frameWidth = bitmap.width,
@@ -1119,7 +1131,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             leftText = info,
             paintFill = paintText,
             paintStroke = paintTextStroke,
-            showRightTimestamp = showAppTimestamp
+            showRightTimestamp = showAppTimestamp,
+            maxLeftRatio = maxLeftRatio
         )
 
         return bitmap

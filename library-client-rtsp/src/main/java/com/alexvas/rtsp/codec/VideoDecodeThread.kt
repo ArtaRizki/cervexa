@@ -305,18 +305,53 @@ abstract class VideoDecodeThread (
 
                 var frameQueuedMsec = System.currentTimeMillis()
                 var pendingFrame: FrameQueue.VideoFrame? = null
+                var framesQueuedSinceFlush = 0
+                var awaitingKeyFrameAfterFlush = false
+                var inputStalledSinceMs = 0L
+
+                fun flushDecoderSafely(reason: String) {
+                    if (framesQueuedSinceFlush > 0) {
+                        try {
+                            decoder.flush()
+                            Log.i(TAG, "Decoder flushed ($reason)")
+                        } catch (e: Exception) {
+                            Log.w(TAG, "decoder.flush() failed ($reason): ${e.message}")
+                        }
+                        framesQueuedSinceFlush = 0
+                        keyframesTimestamps.clear()
+                    }
+                    inputStalledSinceMs = 0L
+                }
 
                 // Main loop
                 while (!exitFlag.get()) {
                     try {
+                        if (videoFrameQueue.consumeDecoderFlushNeeded()) {
+                            if (pendingFrame != null && !pendingFrame.isKeyframe) {
+                                pendingFrame = null
+                            }
+                            flushDecoderSafely("recovery IDR in queue")
+                            awaitingKeyFrameAfterFlush = true
+                        }
                         if (pendingFrame == null) {
                             pendingFrame = videoFrameQueue.pop(20L)
                         }
+                        if (pendingFrame != null && awaitingKeyFrameAfterFlush && !pendingFrame.isKeyframe) {
+                            // Jangan masukkan P-frame yatim ke MediaCodec sesudah flush(); tunggu IDR berikutnya
+                            pendingFrame = null
+                        }
                         if (pendingFrame != null) {
+                            if (pendingFrame.needsDecoderFlush) {
+                                flushDecoderSafely("frame.needsDecoderFlush")
+                            }
                             val inIndex: Int = decoder.dequeueInputBuffer(DEQUEUE_INPUT_TIMEOUT_US)
                             if (inIndex >= 0) {
+                                inputStalledSinceMs = 0L
                                 val frame = pendingFrame
                                 pendingFrame = null
+                                if (frame.isKeyframe) {
+                                    awaitingKeyFrameAfterFlush = false
+                                }
                                 val byteBuffer: ByteBuffer? = decoder.getInputBuffer(inIndex)
                                 byteBuffer?.rewind()
 
@@ -344,6 +379,7 @@ abstract class VideoDecodeThread (
                                 val flags = if (frame.isKeyframe)
                                     (MediaCodec.BUFFER_FLAG_KEY_FRAME /*or MediaCodec.BUFFER_FLAG_CODEC_CONFIG*/) else 0
                                 decoder.queueInputBuffer(inIndex, frame.offset, frame.length, frame.timestampMs, flags)
+                                framesQueuedSinceFlush++
 
                                 if (frame.isKeyframe) {
                                     // Obtain width and height from stream
@@ -357,6 +393,18 @@ abstract class VideoDecodeThread (
                                         )
                                     } catch (_: Exception) {
                                         null
+                                    }
+                                }
+                            } else {
+                                // Deteksi c2.mtk.avc.decoder macet menahan seluruh input buffer (>200ms) saat loncatan frame_num
+                                val nowMs = System.currentTimeMillis()
+                                if (inputStalledSinceMs == 0L) {
+                                    inputStalledSinceMs = nowMs
+                                } else if (nowMs - inputStalledSinceMs >= STALL_FLUSH_TIMEOUT_MS) {
+                                    flushDecoderSafely("dequeueInputBuffer stalled ${nowMs - inputStalledSinceMs}ms")
+                                    if (!pendingFrame.isKeyframe) {
+                                        pendingFrame = null
+                                        awaitingKeyFrameAfterFlush = true
                                     }
                                 }
                             }
@@ -425,6 +473,10 @@ abstract class VideoDecodeThread (
                         // Restarting decoder in software mode
                         Log.e(TAG, "${e.message}", e)
                         stopAndReleaseVideoDecoder(decoder)
+                        framesQueuedSinceFlush = 0
+                        inputStalledSinceMs = 0L
+                        pendingFrame = null
+                        awaitingKeyFrameAfterFlush = true
                         Log.i(TAG, "Starting software video decoder...")
                         decoder = createVideoDecoderAndStart(DecoderType.SOFTWARE)
                         Log.i(TAG, "Software video decoder '${decoder.name}' started (${decoder.codecInfo.getCapabilitiesForType(mimeType).capabilitiesToString()})")
@@ -439,6 +491,10 @@ abstract class VideoDecodeThread (
                                 val format = getDecoderMediaFormat(decoder)
                                 decoderCreated(decoder, format)
                                 decoder.start()
+                                framesQueuedSinceFlush = 0
+                                inputStalledSinceMs = 0L
+                                pendingFrame = null
+                                awaitingKeyFrameAfterFlush = true
                                 Log.i(TAG, "Video decoder recovering succeeded")
                             } catch (e2: Throwable) {
                                 Log.e(TAG, "Video decoder recovering failed")
@@ -451,6 +507,10 @@ abstract class VideoDecodeThread (
                         } else {
                             // Fatal error. Restarting decoder in software mode.
                             stopAndReleaseVideoDecoder(decoder)
+                            framesQueuedSinceFlush = 0
+                            inputStalledSinceMs = 0L
+                            pendingFrame = null
+                            awaitingKeyFrameAfterFlush = true
                             Log.i(TAG, "Starting video software decoder...")
                             decoder = createVideoDecoderAndStart(DecoderType.SOFTWARE)
                             Log.i(TAG, "Software video decoder '${decoder.name}' started (${decoder.codecInfo.getCapabilitiesForType(mimeType).capabilitiesToString()})")
@@ -492,6 +552,7 @@ abstract class VideoDecodeThread (
 
         private val DEQUEUE_INPUT_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(10)
         private val DEQUEUE_OUTPUT_BUFFER_TIMEOUT_US = TimeUnit.MILLISECONDS.toMicros(5)
+        private const val STALL_FLUSH_TIMEOUT_MS = 200L
     }
 
 }

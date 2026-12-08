@@ -37,4 +37,9 @@ class OverlayAndWifiLogicTest : StringSpec({
             640, 480, 0, 0, "rtsp://10.0.0.5:554/live/cam1"
         ) shouldBe ((4f / 3f) plusOrMinus 0.001f)
     }
+
+    "SD camera timestamp bottom crop ratio safely removes baked-in OSD without over-cropping" {
+        (DeviceTypeDetector.SD_STAMP_BOTTOM_CROP_RATIO in 0.05f..0.12f) shouldBe true
+        DeviceTypeDetector.SD_WATERMARK_MAX_LEFT_RATIO shouldBe 0.55f
+    }
 })

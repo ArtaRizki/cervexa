@@ -143,4 +143,28 @@ class CameraStreamDiagnosticsTest : StringSpec({
         parsed[1].topic shouldBe "VIDEO_PARAM"
         parsed[1].jsonPayload shouldBe """{"op":"NOTIFY","param":{"w":1280,"h":720,"format":1}}"""
     }
+
+    "isCtpDateWatermarkDisabledConfirmed only confirms when VIDEO_DATE explicitly reports errno 0 and disabled" {
+        val ignoredByCam = listOf(
+            CameraStreamDiagnostics.JieliCtpFrame("APP_ACCESS", """{"op":"NOTIFY","param":{"type":"0"}}"""),
+            CameraStreamDiagnostics.JieliCtpFrame("SD_STATUS", """{"op":"NOTIFY","param":{"online":"1"}}""")
+        )
+        CameraStreamDiagnostics.isCtpDateWatermarkDisabledConfirmed(ignoredByCam) shouldBe false
+
+        val errorAck = listOf(
+            CameraStreamDiagnostics.JieliCtpFrame("VIDEO_DATE", """{"errno":22,"op":"PUT"}""")
+        )
+        CameraStreamDiagnostics.isCtpDateWatermarkDisabledConfirmed(errorAck) shouldBe false
+
+        val stillOn = listOf(
+            CameraStreamDiagnostics.JieliCtpFrame("VIDEO_DATE", """{"errno":0,"op":"NOTIFY","param":{"dat":"1"}}""")
+        )
+        CameraStreamDiagnostics.isCtpDateWatermarkDisabledConfirmed(stillOn) shouldBe false
+
+        val confirmedOff = listOf(
+            CameraStreamDiagnostics.JieliCtpFrame("APP_ACCESS", """{"op":"NOTIFY","param":{"type":"0"}}"""),
+            CameraStreamDiagnostics.JieliCtpFrame("VIDEO_DATE", """{"errno":0,"op":"PUT","param":{"dat":"0"}}""")
+        )
+        CameraStreamDiagnostics.isCtpDateWatermarkDisabledConfirmed(confirmedOff) shouldBe true
+    }
 })

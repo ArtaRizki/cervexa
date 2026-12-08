@@ -852,9 +852,10 @@ object CameraStreamDiagnostics {
                     if (n0 > 0) collected.write(tmp, 0, n0)
                 }
 
-                // Kirim handshake standar Jieli DVRunning2 (APP_ACCESS + query VIDEO_PARAM)
+                // Kirim handshake standar Jieli DVRunning2 (APP_ACCESS + query VIDEO_PARAM & VIDEO_DATE)
                 out.write(buildJieliCtpPacket("APP_ACCESS", """{"op":"PUT","param":{"type":"0","ver":"10100"}}"""))
                 out.write(buildJieliCtpPacket("VIDEO_PARAM", """{"op":"GET"}"""))
+                out.write(buildJieliCtpPacket("VIDEO_DATE", """{"op":"GET"}"""))
                 out.flush()
 
                 val deadline = System.currentTimeMillis() + 750L
@@ -874,7 +875,7 @@ object CameraStreamDiagnostics {
                 } else {
                     val ctpFrames = parseJieliCtpFrames(raw)
                     if (ctpFrames.isNotEmpty()) {
-                        ctpFrames.take(6).joinToString(" | ") { "${it.topic}:${it.jsonPayload.take(80)}" }
+                        ctpFrames.take(8).joinToString(" | ") { "${it.topic}:${it.jsonPayload.take(80)}" }
                     } else {
                         val hex = raw.take(24).joinToString(" ") { String.format(Locale.US, "%02X", it) }
                         "Non-CTP (${raw.size}B): $hex"
@@ -882,6 +883,61 @@ object CameraStreamDiagnostics {
                 }
             }
         }.getOrElse { "Gagal: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    /**
+     * Mengecek apakah balasan frame Jieli CTP secara eksplisit mengonfirmasi OSD timestamp (VIDEO_DATE)
+     * telah dimatikan (`errno` 0 dan nilai `"dat":"0"` / `"0"`). Hanya mengembalikan `true` pada konfirmasi nyata.
+     */
+    fun isCtpDateWatermarkDisabledConfirmed(frames: List<JieliCtpFrame>): Boolean {
+        for (frame in frames) {
+            if (!frame.topic.equals("VIDEO_DATE", ignoreCase = true)) continue
+            val payload = frame.jsonPayload
+            val hasErrnoZero = !payload.contains("\"errno\"") ||
+                Regex("\"errno\"\\s*:\\s*0\\b").containsMatchIn(payload)
+            val hasZeroValue = Regex("\"(?:dat|value|enable|date)\"\\s*:\\s*\"?0\"?").containsMatchIn(payload)
+            val isPutAck = Regex("\"op\"\\s*:\\s*\"PUT\"").containsMatchIn(payload)
+            if (hasErrnoZero && (hasZeroValue || (isPutAck && !Regex("\"(?:dat|value|enable|date)\"\\s*:\\s*\"?1\"?").containsMatchIn(payload)))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Opsi 1 (best-effort): mencoba mematikan OSD tanggal/jam bawaan kamera MS2 via Jieli CTP port 3333
+     * (`VIDEO_DATE` = `0`). Aman gagal cepat (maks ~450 ms) tanpa mengganggu stream RTSP 554;
+     * bila firmware mengabaikan perintah ini, UI/watermark tetap memakai penutup kanan-bawah sebagai pengaman.
+     */
+    fun tryDisableCameraDateWatermarkOverCtp(net: Network?, host: String = CAMERA_HOST, port: Int = 3333): Boolean {
+        return runCatching {
+            openBoundTcpSocket(net, host, port, 300).use { sock ->
+                sock.soTimeout = 180
+                val inp = sock.getInputStream()
+                val out = sock.getOutputStream()
+                val collected = ByteArrayOutputStream()
+                val tmp = ByteArray(2048)
+
+                out.write(buildJieliCtpPacket("APP_ACCESS", """{"op":"PUT","param":{"type":"0","ver":"10100"}}"""))
+                out.write(buildJieliCtpPacket("VIDEO_DATE", """{"op":"PUT","param":{"dat":"0"}}"""))
+                out.flush()
+
+                val deadline = System.currentTimeMillis() + 300L
+                while (System.currentTimeMillis() < deadline && collected.size() < 8192) {
+                    try {
+                        val n = inp.read(tmp)
+                        if (n <= 0) break
+                        collected.write(tmp, 0, n)
+                        if (isCtpDateWatermarkDisabledConfirmed(parseJieliCtpFrames(collected.toByteArray()))) {
+                            return@use true
+                        }
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    }
+                }
+                isCtpDateWatermarkDisabledConfirmed(parseJieliCtpFrames(collected.toByteArray()))
+            }
+        }.getOrDefault(false)
     }
 
     /**

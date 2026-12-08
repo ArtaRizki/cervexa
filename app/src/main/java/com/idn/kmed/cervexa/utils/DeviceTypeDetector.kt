@@ -32,6 +32,15 @@ object DeviceTypeDetector {
     const val STREAM_PROFILE_VIDEO_SD = "264_rt_sd"
     const val STREAM_PROFILE_PCM_HD = "264_pcm_rt_hd"
 
+    private const val KEY_MIGRATED_RTSP_SD_DEFAULT = "migrated_default_rtsp_sd_v1"
+
+    // Rasio crop tepi bawah khusus sub-stream SD MS2 (640x480) agar timestamp besar bawaan kamera
+    // keluar dari frame tanpa layer/kotak hitam, diganti timestamp aplikasi transparan ukuran kecil.
+    const val SD_STAMP_BOTTOM_CROP_RATIO = 0.085f
+    const val SD_STAMP_MASK_WIDTH_RATIO = 0.55f
+    const val SD_STAMP_MASK_HEIGHT_RATIO = 0.095f
+    const val SD_WATERMARK_MAX_LEFT_RATIO = 0.55f
+
     private val MS2_PATH_REGEX = Regex("/264(?:_pcm)?_rt/XXX\\.(?:hd|sd)", RegexOption.IGNORE_CASE)
 
     enum class DeviceType {
@@ -260,11 +269,33 @@ object DeviceTypeDetector {
     }
 
     /**
+     * Memastikan Tablet & Smartphone yang melakukan upgrade dari versi uji sebelumnya otomatis
+     * beralih sekali ke default final (RTSP Direct UDP + Profil SD Anti-Loss), sementara Smart TV/STB
+     * 100% tidak tersentuh. Perubahan manual pengguna setelah upgrade tetap dipertahankan.
+     */
+    @Synchronized
+    fun ensureMobileDefaultRtspSdIfNeeded(context: Context) {
+        if (isTvDevice(context)) return
+        val prefs = context.getSharedPreferences(
+            context.getString(R.string.pref_application),
+            Context.MODE_PRIVATE
+        )
+        if (!prefs.getBoolean(KEY_MIGRATED_RTSP_SD_DEFAULT, false)) {
+            prefs.edit()
+                .remove(KEY_STREAM_ENGINE)
+                .remove(KEY_STREAM_PROFILE)
+                .putBoolean(KEY_MIGRATED_RTSP_SD_DEFAULT, true)
+                .apply()
+        }
+    }
+
+    /**
      * Mengembalikan engine streaming aktif berdasarkan pilihan Pengaturan (atau otomatis).
      * - Smart TV / STB: LibVLC (TCP 0ms cache)
      * - Standing Tablet / Layar Besar & Smartphone: RTSP Direct (UDP Anti-Pecah + Keyframe Gate + 25s Keep-Alive)
      */
     fun getEffectiveStreamEngine(context: Context): String {
+        ensureMobileDefaultRtspSdIfNeeded(context)
         val prefs = context.getSharedPreferences(
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
@@ -318,6 +349,7 @@ object DeviceTypeDetector {
     }
 
     fun getStreamEngineSummary(context: Context): String {
+        ensureMobileDefaultRtspSdIfNeeded(context)
         val prefs = context.getSharedPreferences(
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
@@ -356,17 +388,18 @@ object DeviceTypeDetector {
 
     /**
      * Mengembalikan profil endpoint stream kamera MS2 untuk Tablet/Smartphone.
-     * Default: STREAM_PROFILE_VIDEO_HD (/264_rt/XXX.hd) agar pipeline audio PCM di firmware kamera MS2 mati.
+     * Default: STREAM_PROFILE_VIDEO_SD (/264_rt/XXX.sd) — Video-Only SD Anti-Loss tanpa pecah/stop di Wi-Fi 2.4GHz.
      */
     fun getStreamProfile(context: Context): String {
+        ensureMobileDefaultRtspSdIfNeeded(context)
         val prefs = context.getSharedPreferences(
             context.getString(R.string.pref_application),
             Context.MODE_PRIVATE
         )
-        return when (prefs.getString(KEY_STREAM_PROFILE, STREAM_PROFILE_VIDEO_HD)) {
-            STREAM_PROFILE_VIDEO_SD -> STREAM_PROFILE_VIDEO_SD
+        return when (prefs.getString(KEY_STREAM_PROFILE, STREAM_PROFILE_VIDEO_SD)) {
+            STREAM_PROFILE_VIDEO_HD -> STREAM_PROFILE_VIDEO_HD
             STREAM_PROFILE_PCM_HD -> STREAM_PROFILE_PCM_HD
-            else -> STREAM_PROFILE_VIDEO_HD
+            else -> STREAM_PROFILE_VIDEO_SD
         }
     }
 
@@ -385,9 +418,9 @@ object DeviceTypeDetector {
     fun applyStreamProfileToUrl(rawUrl: String, profile: String): String {
         if (rawUrl.isBlank() || !MS2_PATH_REGEX.containsMatchIn(rawUrl)) return rawUrl
         val targetPath = when (profile) {
-            STREAM_PROFILE_VIDEO_SD -> "/264_rt/XXX.sd"
+            STREAM_PROFILE_VIDEO_HD -> "/264_rt/XXX.hd"
             STREAM_PROFILE_PCM_HD -> "/264_pcm_rt/XXX.hd"
-            else -> "/264_rt/XXX.hd"
+            else -> "/264_rt/XXX.sd"
         }
         return MS2_PATH_REGEX.replaceFirst(rawUrl, targetPath)
     }

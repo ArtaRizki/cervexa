@@ -219,13 +219,13 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun showStreamProfilePicker() {
         val options = arrayOf(
-            "Video-Only HD — /264_rt/XXX.hd (Rekomendasi)",
-            "Video-Only SD Anti-Loss — /264_rt/XXX.sd (Tahan Gangguan Wi-Fi)",
+            "Video-Only SD Anti-Loss — /264_rt/XXX.sd (Rekomendasi)",
+            "Video-Only HD — /264_rt/XXX.hd (Tajam, butuh Wi-Fi sepi)",
             "Standar HD + Audio — /264_pcm_rt/XXX.hd"
         )
         val values = arrayOf(
-            DeviceTypeDetector.STREAM_PROFILE_VIDEO_HD,
             DeviceTypeDetector.STREAM_PROFILE_VIDEO_SD,
+            DeviceTypeDetector.STREAM_PROFILE_VIDEO_HD,
             DeviceTypeDetector.STREAM_PROFILE_PCM_HD
         )
         val current = DeviceTypeDetector.getStreamProfile(this)

@@ -86,8 +86,14 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
 
     private var clockJob: Job? = null
     private var diagJob: Job? = null
+    private var preStartCtpJob: Job? = null
     private var tvStreamDiag: TextView? = null
     private var lastSnapshotMs: Long = 0L
+    @Volatile
+    private var isCurrentStreamSdAnamorphic: Boolean = false
+    @Volatile
+    private var cameraOsdHiddenByCtp: Boolean = false
+    private var ctpOsdAttemptedInSession: Boolean = false
 
     // ==== VLC Components ====
     private var libVlc: LibVLC? = null
@@ -654,13 +660,40 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     }
 
     private fun startVlcStream() {
-        if (usePhoneCamera || mediaPlayer != null) return
+        if (usePhoneCamera || mediaPlayer != null || preStartCtpJob?.isActive == true) return
         ensureCameraNetworkBound()
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = true
         com.idn.kmed.cervexa.utils.WifiMonitor.acquireLowLatencyWifiLock(requireContext())
         binding.pbLoadingImage.visibility = View.VISIBLE
         binding.vShutterImage.visibility = View.VISIBLE
 
+        val resolvedPreviewUrl = DeviceTypeDetector.resolveStreamUrlForDevice(
+            requireContext(),
+            liveViewModel.rtspRequest.value ?: ""
+        )
+        val shouldTryCtpOsdHide = !ctpOsdAttemptedInSession &&
+            !DeviceTypeDetector.isTvDevice(requireContext()) &&
+            resolvedPreviewUrl.contains(".sd", ignoreCase = true)
+        if (shouldTryCtpOsdHide) {
+            ctpOsdAttemptedInSession = true
+            val ctx = requireContext().applicationContext
+            preStartCtpJob = viewLifecycleOwner.lifecycleScope.launch {
+                val hidden = withContext(Dispatchers.IO) {
+                    val camNet = WifiMonitor.findCameraWifiNetwork(ctx)
+                    CameraStreamDiagnostics.tryDisableCameraDateWatermarkOverCtp(camNet)
+                }
+                cameraOsdHiddenByCtp = hidden
+                if (isAdded && isResumed && !usePhoneCamera && mediaPlayer == null) {
+                    launchLibVlcPlayer()
+                }
+            }
+            return
+        }
+
+        launchLibVlcPlayer()
+    }
+
+    private fun launchLibVlcPlayer() {
         runCatching {
             val useHwDecoder = DeviceTypeDetector.isHwDecoderEnabled(requireContext())
             val useUdp = DeviceTypeDetector.shouldUseLibVlcUdpTransport(requireContext())
@@ -856,6 +889,7 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         }
         val vAspect = DeviceTypeDetector.resolveDisplayAspectRatio(rawW, rawH, sarNum, sarDen, activeUrl)
         val isSdStream = DeviceTypeDetector.isMs2AnamorphicSd(rawW, rawH, activeUrl)
+        isCurrentStreamSdAnamorphic = isSdStream
         val cAspect = cW.toFloat() / cH.toFloat()
         // Fit Center di portrait maupun landscape agar video selalu simetris tepat di tengah layar (16:9 penuh pada MS2 HD & SD)
         val (finalW, finalH) = if (cAspect > vAspect) {
@@ -864,30 +898,41 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             cW to (cW / vAspect).toInt()
         }
 
-        tv.layoutParams = FrameLayout.LayoutParams(finalW, finalH).apply {
-            gravity = Gravity.CENTER
+        binding.videoContainer.clipChildren = true
+        binding.videoContainer.clipToPadding = true
+        val renderH = if (isSdStream) {
+            kotlin.math.ceil(finalH / (1f - DeviceTypeDetector.SD_STAMP_BOTTOM_CROP_RATIO)).toInt()
+        } else {
+            finalH
+        }
+        tv.layoutParams = FrameLayout.LayoutParams(finalW, renderH).apply {
+            gravity = if (isSdStream) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
         }
         runCatching {
-            mediaPlayer?.vlcVout?.setWindowSize(finalW, finalH)
+            mediaPlayer?.vlcVout?.setWindowSize(finalW, renderH)
             mediaPlayer?.aspectRatio = if (isSdStream) "16:9" else null
             mediaPlayer?.scale = 0f
         }
-        // Sejajarkan posisi & ukuran font tvOverlayInfo + tvOverlayClock dengan frame video (mentok kiri/kanan bawah video)
-        val maxLeftRatio = if (isSdStream && !showAppTimestamp) 0.46f else 0.55f
-        val videoLeftOffset = ((cW - finalW) / 2f).coerceAtLeast(0f)
-        val videoBottomOffset = ((cH - finalH) / 2f).coerceAtLeast(0f)
-        val liveFontPx = (finalH * TEXT_SCALE).coerceIn(TEXT_MIN_PX, 64f)
-        binding.tvOverlayInfo.translationX = videoLeftOffset
-        binding.tvOverlayInfo.translationY = -videoBottomOffset
-        binding.tvOverlayInfo.maxWidth = (finalW * maxLeftRatio).toInt()
-        binding.tvOverlayInfo.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, liveFontPx)
-        binding.tvOverlayClock.translationX = -videoLeftOffset
-        binding.tvOverlayClock.translationY = -videoBottomOffset
-        binding.tvOverlayClock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, liveFontPx)
-        val clockW = kotlin.math.ceil(binding.tvOverlayClock.paint.measureText("8888/88/88 88:88:88")).toInt() +
-            binding.tvOverlayClock.paddingStart + binding.tvOverlayClock.paddingEnd + 20
-        if (binding.tvOverlayClock.layoutParams.width != clockW) {
-            binding.tvOverlayClock.layoutParams = binding.tvOverlayClock.layoutParams.apply { this.width = clockW }
+        val isTv = context?.let { DeviceTypeDetector.isTvDevice(it) } ?: false
+        val fontScale = if (isTv) TEXT_SCALE else MOBILE_TEXT_SCALE
+        val minPx = if (isTv) TEXT_MIN_PX else MOBILE_TEXT_MIN_PX
+        val maxPx = if (isTv) 64f else 44f
+        val shouldShowClock = showAppTimestamp || isSdStream
+        StorageUtils.applyLiveOverlayLayout(
+            tvInfo = binding.tvOverlayInfo,
+            tvClock = binding.tvOverlayClock,
+            containerW = cW,
+            containerH = cH,
+            videoW = finalW,
+            videoH = finalH,
+            fontScale = fontScale,
+            minFontPx = minPx,
+            maxFontPx = maxPx,
+            showClock = shouldShowClock,
+            maskRightCameraStamp = false
+        )
+        if (shouldShowClock && clockJob?.isActive != true) {
+            startOverlayClock()
         }
 
         baseScaleVlc = 1f
@@ -901,6 +946,9 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     }
 
     private fun detachVlcForRelease(): Pair<MediaPlayer?, LibVLC?> {
+        isCurrentStreamSdAnamorphic = false
+        cameraOsdHiddenByCtp = false
+        ctpOsdAttemptedInSession = false
         val player = mediaPlayer
         val vlc = libVlc
         mediaPlayer = null
@@ -933,6 +981,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private fun stopVlcStream() {
         com.idn.kmed.cervexa.utils.WifiMonitor.isLiveStreamActive = false
         com.idn.kmed.cervexa.utils.WifiMonitor.releaseLowLatencyWifiLock()
+        preStartCtpJob?.cancel()
+        preStartCtpJob = null
         retryStreamJob?.cancel()
         retryStreamJob = null
         releaseVlcOnly()
@@ -1080,10 +1130,14 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             return
         }
 
+        val isTv = context?.let { DeviceTypeDetector.isTvDevice(it) } ?: true
+        val scale = if (isTv) TEXT_SCALE else MOBILE_TEXT_SCALE
+        val minPx = if (isTv) TEXT_MIN_PX else MOBILE_TEXT_MIN_PX
+        val maxPx = if (isTv) TEXT_MAX_PX else MOBILE_TEXT_MAX_PX
+
         // === Atur proporsi text terhadap tinggi video ===
-        // 0.045f = 4.5% dari tinggi video — lebih besar agar terbaca
-        val fontPx = (targetHeight * TEXT_SCALE)
-            .coerceIn(TEXT_MIN_PX, TEXT_MAX_PX)
+        val fontPx = (targetHeight * scale)
+            .coerceIn(minPx, maxPx)
 
         paintText.textSize = fontPx
         paintTextStroke.textSize = fontPx
@@ -1097,10 +1151,19 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
     private fun processTextToBitmapSafe(src: Bitmap): Bitmap {
         if (src.isRecycled) return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
 
-        // Crop 4 pixel di atas untuk membuang list/garis biru artefak bawaan hardware kamera MS2
+        // Crop 4 pixel di atas untuk membuang garis biru artefak MS2; pada stream SD, crop juga 8.5% bawah
+        val activeUrl = context?.let { ctx ->
+            liveViewModel.rtspRequest.value?.let { DeviceTypeDetector.resolveStreamUrlForDevice(ctx, it) }
+        }
+        val isSdStream = isCurrentStreamSdAnamorphic || DeviceTypeDetector.isMs2AnamorphicSd(
+            ivVideoImageResolution.first,
+            ivVideoImageResolution.second,
+            activeUrl
+        )
         val cropTop = 4
-        val safeSrc = if (src.height > cropTop) {
-            Bitmap.createBitmap(src, 0, cropTop, src.width, src.height - cropTop)
+        val cropBottom = if (isSdStream) (src.height * DeviceTypeDetector.SD_STAMP_BOTTOM_CROP_RATIO).toInt() else 0
+        val safeSrc = if (src.height > cropTop + cropBottom + 16) {
+            Bitmap.createBitmap(src, 0, cropTop, src.width, src.height - cropTop - cropBottom)
         } else src
 
         // Terapkan matriks kalibrasi warna yang sama dengan live preview (WYSIWYG); lewati filter jika netral
@@ -1123,7 +1186,6 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         ensureOverlayTextSize(bitmap.height)
 
         val info = if (patientNrm.isEmpty()) patientRs else "$patientRs/$patientNrm"
-        val maxLeftRatio = if (ivVideoImageResolution.first in 1..959 && !showAppTimestamp) 0.46f else 0.55f
         StorageUtils.drawOverlayWatermarkRow(
             canvas = canvas,
             frameWidth = bitmap.width,
@@ -1131,8 +1193,9 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
             leftText = info,
             paintFill = paintText,
             paintStroke = paintTextStroke,
-            showRightTimestamp = showAppTimestamp,
-            maxLeftRatio = maxLeftRatio
+            showRightTimestamp = showAppTimestamp || isSdStream,
+            maxLeftRatio = 0.55f,
+            maskRightCameraStamp = false
         )
 
         return bitmap
@@ -1251,7 +1314,8 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         val ctx = context ?: return
         val enabled = StorageUtils.isAppTimestampEnabled(ctx)
         showAppTimestamp = enabled
-        if (!enabled) {
+        val shouldShow = enabled || isCurrentStreamSdAnamorphic
+        if (!shouldShow) {
             binding.tvOverlayClock.visibility = View.GONE
             return
         }
@@ -1847,12 +1911,13 @@ class VideoFragmentTv : Fragment(), IVLCVout.Callback {
         const val STB_BITRATE = 1_500_000 // 1.5 Mbps cukup untuk 640×480
 
         // ===== Overlay Text Scaling =====
-        // 0.042f = ~4.2% dari tinggi frame, menyamai ukuran font timestamp bawaan kamera MS2
+        // Smart TV/STB dipertahankan (0.042f); Tablet/HP lebih ringkas (0.032f)
         private const val TEXT_SCALE = 0.042f
-
-        // Batas aman agar tidak terlalu kecil / terlalu besar
         private const val TEXT_MIN_PX = 18f
         private const val TEXT_MAX_PX = 48f
+        private const val MOBILE_TEXT_SCALE = 0.032f
+        private const val MOBILE_TEXT_MIN_PX = 14f
+        private const val MOBILE_TEXT_MAX_PX = 38f
 
         // Default lembut untuk meredam merah pekat MS2 di layar lebar/IPS standing tablet
         private const val SOFT_DEFAULT_BRIGHTNESS = 14f

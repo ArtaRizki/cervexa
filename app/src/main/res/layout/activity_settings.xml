@@ -113,7 +113,7 @@
                             android:id="@+id/tvStreamProfileValue"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Video-Only HD (/264_rt/XXX.hd)"
+                            android:text="Video-Only SD Anti-Loss (/264_rt/XXX.sd)"
                             android:textColor="?attr/colorPrimary"
                             android:textSize="12sp"
                             android:paddingTop="2dp" />

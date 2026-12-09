@@ -469,4 +469,16 @@ object DeviceTypeDetector {
         }
         return vW / vH
     }
+
+    /**
+     * Menentukan apakah aksi Back (klik kanan mouse, tombol Back remote/sistem, atau panah kiri atas)
+     * harus merotasi layar kembali ke Portrait atau langsung membuka dialog simpan/keluar sesi.
+     * Pada Smart TV/STB (selalu landscape) atau perangkat yang sejak awal dibuka dalam posisi landscape
+     * tanpa menekan tombol fullscreen dari Portrait, Back tidak boleh terjebak merotasi ke Portrait.
+     */
+    fun shouldReturnToPortraitOnBack(
+        isTvDevice: Boolean,
+        isLandscape: Boolean,
+        enteredLandscapeManually: Boolean
+    ): Boolean = !isTvDevice && isLandscape && enteredLandscapeManually
 }

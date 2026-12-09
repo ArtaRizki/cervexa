@@ -210,6 +210,7 @@ class VideoFragmentMobile : Fragment() {
     // === Overlay scaling cache ===
     private var lastOverlayTargetHeight: Int = -1
     private var lastOverlayTextSizePx: Float = -1f
+    private var enteredLandscapeManually: Boolean = false
 
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -220,6 +221,8 @@ class VideoFragmentMobile : Fragment() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enteredLandscapeManually =
+            savedInstanceState?.getBoolean(STATE_ENTERED_LANDSCAPE_MANUALLY, false) ?: false
 
         arguments?.let { args ->
             patientNama = args.getString("patient_nama").orEmpty()
@@ -378,20 +381,35 @@ class VideoFragmentMobile : Fragment() {
         return binding.root
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_ENTERED_LANDSCAPE_MANUALLY, enteredLandscapeManually)
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         requireActivity().onBackPressedDispatcher.addCallback(
             viewLifecycleOwner,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (isLandscape()) {
-                        requireActivity().requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    } else {
-                        showExitConfirmDialog()
-                    }
+                    handleBackNavigation()
                 }
             })
         startOverlayClock()
+    }
+
+    private fun handleBackNavigation() {
+        val isTv = DeviceTypeDetector.isTvDevice(requireContext())
+        if (DeviceTypeDetector.shouldReturnToPortraitOnBack(isTv, isLandscape(), enteredLandscapeManually)) {
+            enteredLandscapeManually = false
+            requireActivity().requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            return
+        }
+        if ((isTv || isLandscape()) && allMediaItems.isNotEmpty()) {
+            showSaveConfirmDialog()
+        } else {
+            showExitConfirmDialog()
+        }
     }
 
     private fun setupGestureDetectors() {
@@ -438,6 +456,7 @@ class VideoFragmentMobile : Fragment() {
             else startVlcStream()
         }
         binding.btnEnterLandscape?.setOnClickListener {
+            enteredLandscapeManually = true
             requireActivity().requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
         binding.btnSnapshot.setOnClickListener { onSnapshotClicked() }
@@ -445,7 +464,7 @@ class VideoFragmentMobile : Fragment() {
             if (record.get()) stopVideoRecording() else startVideoRecording()
         }
         binding.btnBackLite?.setOnClickListener {
-            requireActivity().requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            handleBackNavigation()
         }
         binding.btnSimpanCase.setOnClickListener { showSaveConfirmDialog() }
         binding.topAppBar.setNavigationOnClickListener { showExitConfirmDialog() }
@@ -1790,11 +1809,14 @@ class VideoFragmentMobile : Fragment() {
         val d = MaterialAlertDialogBuilder(requireContext(), R.style.MyAlertDialogTheme)
             .setView(v).setCancelable(true).create()
         d.window?.setBackgroundDrawableResource(R.drawable.bg_dialog_custom); d.show()
-        v.findViewById<TextView>(R.id.tvAction)
-            ?.setOnClickListener {
+        v.findViewById<TextView>(R.id.tvAction)?.apply {
+            isClickable = true
+            requestFocus()
+            setOnClickListener {
                 d.dismiss()
                 stopStreamAndExit()
             }
+        }
     }
 
     private fun showPatientInfoBottomSheet() {
@@ -2165,6 +2187,7 @@ class VideoFragmentMobile : Fragment() {
 
     companion object {
         private val TAG = VideoFragmentMobile::class.java.simpleName
+        private const val STATE_ENTERED_LANDSCAPE_MANUALLY = "entered_landscape_manually"
 
 
 

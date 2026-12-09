@@ -42,4 +42,32 @@ class OverlayAndWifiLogicTest : StringSpec({
         (DeviceTypeDetector.SD_STAMP_BOTTOM_CROP_RATIO in 0.05f..0.12f) shouldBe true
         DeviceTypeDetector.SD_WATERMARK_MAX_LEFT_RATIO shouldBe 0.55f
     }
+
+    "shouldReturnToPortraitOnBack never traps Smart TV or fixed-landscape screens in orientation no-op" {
+        DeviceTypeDetector.shouldReturnToPortraitOnBack(
+            isTvDevice = true,
+            isLandscape = true,
+            enteredLandscapeManually = false
+        ) shouldBe false
+        DeviceTypeDetector.shouldReturnToPortraitOnBack(
+            isTvDevice = true,
+            isLandscape = true,
+            enteredLandscapeManually = true
+        ) shouldBe false
+        DeviceTypeDetector.shouldReturnToPortraitOnBack(
+            isTvDevice = false,
+            isLandscape = true,
+            enteredLandscapeManually = false
+        ) shouldBe false
+        DeviceTypeDetector.shouldReturnToPortraitOnBack(
+            isTvDevice = false,
+            isLandscape = true,
+            enteredLandscapeManually = true
+        ) shouldBe true
+        DeviceTypeDetector.shouldReturnToPortraitOnBack(
+            isTvDevice = false,
+            isLandscape = false,
+            enteredLandscapeManually = false
+        ) shouldBe false
+    }
 })

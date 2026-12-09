@@ -2,6 +2,7 @@ package com.idn.kmed.cervexa.video
 
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
@@ -75,6 +76,8 @@ class VideoActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private var lastMouseBackAtMs: Long = 0L
+
     private fun handleMouseBackEvent(ev: MotionEvent): Boolean {
         val isBackButtonPress = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
             ev.actionButton == MotionEvent.BUTTON_SECONDARY || ev.actionButton == MotionEvent.BUTTON_BACK
@@ -84,7 +87,11 @@ class VideoActivity : AppCompatActivity() {
             false
         }
         if (isBackButtonPress) {
-            onBackPressedDispatcher.onBackPressed()
+            val now = SystemClock.uptimeMillis()
+            if (now - lastMouseBackAtMs >= 250L) {
+                lastMouseBackAtMs = now
+                onBackPressedDispatcher.onBackPressed()
+            }
             return true
         }
         return false

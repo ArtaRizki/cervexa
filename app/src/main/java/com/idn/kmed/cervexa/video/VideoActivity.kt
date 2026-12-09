@@ -1,7 +1,9 @@
 package com.idn.kmed.cervexa.video
 
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import com.idn.kmed.cervexa.R
@@ -61,6 +63,31 @@ class VideoActivity : AppCompatActivity() {
                 .replace(R.id.fragment_container, fragment)
                 .commit()
         }
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && handleMouseBackEvent(ev)) return true
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && handleMouseBackEvent(ev)) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun handleMouseBackEvent(ev: MotionEvent): Boolean {
+        val isBackButtonPress = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+            ev.actionButton == MotionEvent.BUTTON_SECONDARY || ev.actionButton == MotionEvent.BUTTON_BACK
+        } else if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            (ev.buttonState and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_BACK)) != 0
+        } else {
+            false
+        }
+        if (isBackButtonPress) {
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
+        return false
     }
 
     override fun onDestroy() {

@@ -1,5 +1,6 @@
 package com.idn.kmed.cervexa
 
+import com.idn.kmed.cervexa.utils.ColorCalibrationManager
 import com.idn.kmed.cervexa.utils.DeviceTypeDetector
 import com.idn.kmed.cervexa.utils.StorageUtils
 import com.idn.kmed.cervexa.utils.WifiMonitor
@@ -69,5 +70,28 @@ class OverlayAndWifiLogicTest : StringSpec({
             isLandscape = false,
             enteredLandscapeManually = false
         ) shouldBe false
+    }
+
+    "ColorCalibrationManager presets lift dark cervical midtones cleanly without washing out blacks or clipping red" {
+        ColorCalibrationManager.isNeutral(ColorCalibrationManager.NEUTRAL_PRESET) shouldBe true
+        ColorCalibrationManager.isNeutral(ColorCalibrationManager.CLINICAL_BRIGHT_PRESET) shouldBe false
+
+        // Neutral leaves RGB untouched
+        ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.NEUTRAL_PRESET) shouldBe Triple(175, 85, 90)
+
+        // Clinical Bright preset lifts dark MS2 maroon (175, 85, 90) into bright soft clinical pink without clipping 255
+        val (cr, cg, cb) = ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
+        (cr in 190..225) shouldBe true
+        (cg in 120..150) shouldBe true
+        (cb in 125..155) shouldBe true
+
+        // True black shadow (5, 5, 5) stays dark (< 28), avoiding milky gray fog
+        val (sr, sg, sb) = ColorCalibrationManager.transformRgb(5, 5, 5, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
+        (sr < 28 && sg < 28 && sb < 28) shouldBe true
+
+        // Extra Bright RS preset is brighter than Clinical Bright while still avoiding pure-white red clipping on mucosa
+        val (er, eg, eb) = ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.EXTRA_BRIGHT_RS_PRESET)
+        (er > cr && eg > cg && eb > cb) shouldBe true
+        (er < 245) shouldBe true
     }
 })

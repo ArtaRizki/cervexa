@@ -249,7 +249,8 @@ class VideoFragmentMobile : Fragment() {
             snapshotsDir = StorageUtils.ensureChildDir(parent, "Snapshots")
             videosDir = StorageUtils.ensureChildDir(parent, "Video")
         }
-        loadSavedColorCalibration(requireContext())
+        colorConfig = ColorCalibrationManager.restoreFromBundle(savedInstanceState)
+            ?: ColorCalibrationManager.loadDeviceDefault(requireContext())
         showAppTimestamp = StorageUtils.isAppTimestampEnabled(requireContext())
         useRtspDirectEngine = DeviceTypeDetector.shouldUseRtspDirectEngine(requireContext())
         useRtspDirectUdpTransport = DeviceTypeDetector.shouldUseRtspDirectUdpTransport(requireContext())
@@ -311,15 +312,8 @@ class VideoFragmentMobile : Fragment() {
         textureView?.post { applyIjkLayout() }
         if (clockJob?.isActive != true) startOverlayClock()
         
-        // Debug panel logic
-        val btnToggleDebug = binding.root.findViewById<android.view.View>(R.id.btnToggleDebug)
-        val svDebugPanel = binding.root.findViewById<android.view.View>(R.id.svDebugPanel)
-        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            btnToggleDebug?.visibility = View.VISIBLE
-        } else {
-            btnToggleDebug?.visibility = View.GONE
-            svDebugPanel?.visibility = View.GONE
-        }
+        // Pastikan tombol kalibrasi selalu dapat diakses baik di Portrait maupun Landscape
+        binding.root.findViewById<android.view.View>(R.id.btnToggleDebug)?.visibility = View.VISIBLE
     }
 
     // =====================================================================
@@ -384,6 +378,7 @@ class VideoFragmentMobile : Fragment() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ENTERED_LANDSCAPE_MANUALLY, enteredLandscapeManually)
+        ColorCalibrationManager.saveToBundle(outState, colorConfig)
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -399,6 +394,12 @@ class VideoFragmentMobile : Fragment() {
     }
 
     private fun handleBackNavigation() {
+        val svDebugPanel = binding.root.findViewById<View>(R.id.svDebugPanel)
+        if (svDebugPanel?.visibility == View.VISIBLE) {
+            svDebugPanel.visibility = View.GONE
+            tvStreamDiag?.visibility = View.GONE
+            return
+        }
         val isTv = DeviceTypeDetector.isTvDevice(requireContext())
         if (DeviceTypeDetector.shouldReturnToPortraitOnBack(isTv, isLandscape(), enteredLandscapeManually)) {
             enteredLandscapeManually = false
@@ -1883,313 +1884,39 @@ class VideoFragmentMobile : Fragment() {
         }
     }
 
-    private var currentBrightness = 0f
-    private var currentContrast = 1.00f
-    private var currentSaturation = 1.00f
-    private var currentRed = 1.00f
-    private var currentGreen = 1.00f
-    private var currentBlue = 1.00f
-    private var currentHue = 0f
+    private var colorConfig: ColorCalibrationManager.Config = ColorCalibrationManager.CLINICAL_BRIGHT_PRESET
 
-    private fun isNeutralCalibration(
-        brightnessOffset: Float = currentBrightness,
-        contrast: Float = currentContrast,
-        saturation: Float = currentSaturation,
-        redBoost: Float = currentRed,
-        greenBoost: Float = currentGreen,
-        blueBoost: Float = currentBlue,
-        hueOffset: Float = currentHue
-    ): Boolean = brightnessOffset == 0f && contrast == 1.0f && saturation == 1.0f &&
-        redBoost == 1.0f && greenBoost == 1.0f && blueBoost == 1.0f && hueOffset == 0f
+    private fun isNeutralCalibration(): Boolean =
+        ColorCalibrationManager.isNeutral(colorConfig)
 
-    private fun buildCalibrationColorMatrix(
-        brightnessOffset: Float = currentBrightness,
-        contrast: Float = currentContrast,
-        saturation: Float = currentSaturation,
-        redBoost: Float = currentRed,
-        greenBoost: Float = currentGreen,
-        blueBoost: Float = currentBlue,
-        hueOffset: Float = currentHue
-    ): ColorMatrix {
-        val cm = ColorMatrix()
-        cm.setSaturation(saturation)
-
-        // Hue rotation
-        if (hueOffset != 0f) {
-            val theta = Math.PI * hueOffset / 180.0
-            val c = Math.cos(theta).toFloat()
-            val s = Math.sin(theta).toFloat()
-
-            val hueMatrix = ColorMatrix(floatArrayOf(
-                0.213f + 0.787f * c - 0.213f * s, 0.715f - 0.715f * c - 0.715f * s, 0.072f - 0.072f * c + 0.928f * s, 0f, 0f,
-                0.213f - 0.213f * c + 0.143f * s, 0.715f + 0.285f * c + 0.140f * s, 0.072f - 0.072f * c - 0.283f * s, 0f, 0f,
-                0.213f - 0.213f * c - 0.787f * s, 0.715f - 0.715f * c + 0.715f * s, 0.072f + 0.928f * c + 0.072f * s, 0f, 0f,
-                0f, 0f, 0f, 1f, 0f
-            ))
-            cm.postConcat(hueMatrix)
-        }
-
-        val contrastOffset = (1f - contrast) * 128f + brightnessOffset
-        val brightnessAndContrast = ColorMatrix(floatArrayOf(
-            contrast * redBoost, 0f, 0f, 0f, contrastOffset,
-            0f, contrast * greenBoost, 0f, 0f, contrastOffset,
-            0f, 0f, contrast * blueBoost, 0f, contrastOffset,
-            0f, 0f, 0f, 1f, 0f
-        ))
-        cm.postConcat(brightnessAndContrast)
-        return cm
-    }
-
-    private var isUserColorCustomized = false
+    private fun buildCalibrationColorMatrix(): ColorMatrix =
+        ColorCalibrationManager.buildColorMatrix(colorConfig)
 
     private fun loadSavedColorCalibration(ctx: Context) {
-        val calPrefs = ctx.getSharedPreferences("cervexa_color_calibration", Context.MODE_PRIVATE)
-        isUserColorCustomized = calPrefs.getBoolean("user_customized_v3", false)
-        if (isUserColorCustomized) {
-            currentBrightness = calPrefs.getFloat("brightness", 0f)
-            currentContrast = calPrefs.getFloat("contrast", 1.00f)
-            currentSaturation = calPrefs.getFloat("saturation", 1.00f)
-            currentRed = calPrefs.getFloat("red", 1.00f)
-            currentGreen = calPrefs.getFloat("green", 1.00f)
-            currentBlue = calPrefs.getFloat("blue", 1.00f)
-            currentHue = calPrefs.getFloat("hue", 0f)
-        } else {
-            // Redam merah pekat bawaan kamera MS2 pada layar IPS/AMOLED menjadi pink lembut & terang
-            currentBrightness = SOFT_DEFAULT_BRIGHTNESS
-            currentContrast = SOFT_DEFAULT_CONTRAST
-            currentSaturation = SOFT_DEFAULT_SATURATION
-            currentRed = SOFT_DEFAULT_RED
-            currentGreen = SOFT_DEFAULT_GREEN
-            currentBlue = SOFT_DEFAULT_BLUE
-            currentHue = 0f
-        }
+        colorConfig = ColorCalibrationManager.loadDeviceDefault(ctx)
     }
 
-    private fun applyHardwareBrightness(
-        tv: android.view.TextureView, 
-        brightnessOffset: Float = currentBrightness,
-        contrast: Float = currentContrast,
-        saturation: Float = currentSaturation,
-        redBoost: Float = currentRed,
-        greenBoost: Float = currentGreen,
-        blueBoost: Float = currentBlue,
-        hueOffset: Float = currentHue
-    ) {
-        val neutral = isNeutralCalibration(brightnessOffset, contrast, saturation, redBoost, greenBoost, blueBoost, hueOffset)
-        if (neutral) {
-            // Bypass GPU ColorMatrix shader saat netral agar nol beban shader & nol noise tambahan
-            tv.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-        } else {
-            val cm = buildCalibrationColorMatrix(
-                brightnessOffset, contrast, saturation, redBoost, greenBoost, blueBoost, hueOffset
-            )
-            val paint = Paint().apply {
-                colorFilter = ColorMatrixColorFilter(cm)
-            }
-            tv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
-        }
-        context?.getSharedPreferences("cervexa_color_calibration", Context.MODE_PRIVATE)?.edit()?.apply {
-            putBoolean("user_customized_v3", isUserColorCustomized)
-            putFloat("brightness", brightnessOffset)
-            putFloat("contrast", contrast)
-            putFloat("saturation", saturation)
-            putFloat("red", redBoost)
-            putFloat("green", greenBoost)
-            putFloat("blue", blueBoost)
-            putFloat("hue", hueOffset)
-            apply()
-        }
+    private fun applyHardwareBrightness(tv: android.view.TextureView) {
+        ColorCalibrationManager.applyToTextureView(tv, colorConfig)
     }
 
     private fun setupDebugPanel() {
-        val updateFilter = {
-            textureView?.let { 
-                applyHardwareBrightness(it) 
+        ColorCalibrationManager.bindPanel(
+            rootView = binding.root,
+            getConfig = { colorConfig },
+            onConfigChanged = { updated ->
+                colorConfig = updated
+                ColorCalibrationManager.applyToTextureView(textureView, updated)
+            },
+            onDiagVisibilityChanged = { visible ->
+                tvStreamDiag?.visibility = if (visible) View.VISIBLE else View.GONE
             }
-        }
-        
-        val sbContrast = binding.root.findViewById<android.widget.SeekBar>(R.id.sbContrast)
-        val tvContrastVal = binding.root.findViewById<android.widget.TextView>(R.id.tvContrastVal)
-        val sbBrightness = binding.root.findViewById<android.widget.SeekBar>(R.id.sbBrightness)
-        val tvBrightnessVal = binding.root.findViewById<android.widget.TextView>(R.id.tvBrightnessVal)
-        val sbSaturation = binding.root.findViewById<android.widget.SeekBar>(R.id.sbSaturation)
-        val tvSaturationVal = binding.root.findViewById<android.widget.TextView>(R.id.tvSaturationVal)
-        val sbRed = binding.root.findViewById<android.widget.SeekBar>(R.id.sbRed)
-        val tvRedVal = binding.root.findViewById<android.widget.TextView>(R.id.tvRedVal)
-        val sbGreen = binding.root.findViewById<android.widget.SeekBar>(R.id.sbGreen)
-        val tvGreenVal = binding.root.findViewById<android.widget.TextView>(R.id.tvGreenVal)
-        val sbBlue = binding.root.findViewById<android.widget.SeekBar>(R.id.sbBlue)
-        val tvBlueVal = binding.root.findViewById<android.widget.TextView>(R.id.tvBlueVal)
-        val sbHue = binding.root.findViewById<android.widget.SeekBar>(R.id.sbHue)
-        val tvHueVal = binding.root.findViewById<android.widget.TextView>(R.id.tvHueVal)
-
-        val syncSlidersFromState = {
-            sbBrightness?.progress = (currentBrightness + 100f).toInt().coerceIn(0, 200)
-            tvBrightnessVal?.text = currentBrightness.toInt().toString()
-            sbContrast?.progress = (currentContrast * 100f).toInt().coerceIn(0, 200)
-            tvContrastVal?.text = String.format("%.2f", currentContrast)
-            sbSaturation?.progress = (currentSaturation * 100f).toInt().coerceIn(0, 200)
-            tvSaturationVal?.text = String.format("%.2f", currentSaturation)
-            sbRed?.progress = (currentRed * 100f).toInt().coerceIn(0, 200)
-            tvRedVal?.text = String.format("%.2f", currentRed)
-            sbGreen?.progress = (currentGreen * 100f).toInt().coerceIn(0, 200)
-            tvGreenVal?.text = String.format("%.2f", currentGreen)
-            sbBlue?.progress = (currentBlue * 100f).toInt().coerceIn(0, 200)
-            tvBlueVal?.text = String.format("%.2f", currentBlue)
-            sbHue?.progress = (currentHue + 180f).toInt().coerceIn(0, 360)
-            tvHueVal?.text = currentHue.toInt().toString()
-        }
-        syncSlidersFromState()
-
-        sbContrast?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentContrast = progress / 100f
-                tvContrastVal?.text = String.format("%.2f", currentContrast)
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbBrightness?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentBrightness = (progress - 100).toFloat()
-                tvBrightnessVal?.text = currentBrightness.toInt().toString()
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbSaturation?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentSaturation = progress / 100f
-                tvSaturationVal?.text = String.format("%.2f", currentSaturation)
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbRed?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentRed = progress / 100f
-                tvRedVal?.text = String.format("%.2f", currentRed)
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbGreen?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentGreen = progress / 100f
-                tvGreenVal?.text = String.format("%.2f", currentGreen)
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbBlue?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentBlue = progress / 100f
-                tvBlueVal?.text = String.format("%.2f", currentBlue)
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        sbHue?.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                isUserColorCustomized = true
-                currentHue = (progress - 180).toFloat()
-                tvHueVal?.text = currentHue.toInt().toString()
-                updateFilter()
-            }
-            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        })
-
-        val btnResetCalibration = binding.root.findViewById<android.widget.Button>(R.id.btnResetCalibration)
-        btnResetCalibration?.setOnClickListener {
-            isUserColorCustomized = true
-            currentBrightness = 0f
-            currentContrast = 1.00f
-            currentSaturation = 1.00f
-            currentRed = 1.00f
-            currentGreen = 1.00f
-            currentBlue = 1.00f
-            currentHue = 0f
-            syncSlidersFromState()
-            updateFilter()
-            Toast.makeText(requireContext(), "Kalibrasi direset ke netral (zero-delay)", Toast.LENGTH_SHORT).show()
-        }
-
-        val btnHideDebug = binding.root.findViewById<android.widget.Button>(R.id.btnHideDebug)
-        val btnToggleDebug = binding.root.findViewById<android.view.View>(R.id.btnToggleDebug)
-        val svDebugPanel = binding.root.findViewById<android.view.View>(R.id.svDebugPanel)
-        val btnExportConfig = binding.root.findViewById<android.widget.Button>(R.id.btnExportConfig)
-        
-        btnHideDebug?.setOnClickListener {
-            svDebugPanel?.visibility = android.view.View.GONE
-            tvStreamDiag?.visibility = android.view.View.GONE
-        }
-        
-        btnExportConfig?.setOnClickListener {
-            val configJson = """
-                {
-                    "brightness": $currentBrightness,
-                    "contrast": $currentContrast,
-                    "saturation": $currentSaturation,
-                    "red": $currentRed,
-                    "green": $currentGreen,
-                    "blue": $currentBlue,
-                    "hue": $currentHue
-                }
-            """.trimIndent()
-            
-            val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            val clip = android.content.ClipData.newPlainText("Color Calibration Config", configJson)
-            clipboard.setPrimaryClip(clip)
-            android.widget.Toast.makeText(requireContext(), "Pengaturan warna berhasil disalin ke clipboard", android.widget.Toast.LENGTH_SHORT).show()
-        }
-        
-        btnToggleDebug?.setOnClickListener {
-            if (svDebugPanel?.visibility == android.view.View.VISIBLE) {
-                svDebugPanel?.visibility = android.view.View.GONE
-                tvStreamDiag?.visibility = android.view.View.GONE
-            } else {
-                svDebugPanel?.visibility = android.view.View.VISIBLE
-                tvStreamDiag?.visibility = android.view.View.VISIBLE
-            }
-        }
-
-        // Set initial visibility of toggle button
-        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            btnToggleDebug?.visibility = View.VISIBLE
-        }
+        )
     }
 
     companion object {
         private val TAG = VideoFragmentMobile::class.java.simpleName
         private const val STATE_ENTERED_LANDSCAPE_MANUALLY = "entered_landscape_manually"
-
-
 
         // ===== Overlay scaling =====
         // 0.032f = ~3.2% tinggi frame agar RS/NRM dan timestamp kecil proporsional & tidak mendominasi gambar
@@ -2201,13 +1928,5 @@ class VideoFragmentMobile : Fragment() {
         private const val PADDING_SCALE = 0.016f
         private const val PADDING_MIN_PX = 8f
         private const val PADDING_MAX_PX = 20f
-
-        // Default lembut untuk meredam merah pekat MS2 di layar lebar/IPS
-        private const val SOFT_DEFAULT_BRIGHTNESS = 14f
-        private const val SOFT_DEFAULT_CONTRAST = 1.00f
-        private const val SOFT_DEFAULT_SATURATION = 0.68f
-        private const val SOFT_DEFAULT_RED = 0.94f
-        private const val SOFT_DEFAULT_GREEN = 1.00f
-        private const val SOFT_DEFAULT_BLUE = 1.00f
     }
 }               

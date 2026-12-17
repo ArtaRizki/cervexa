@@ -72,26 +72,44 @@ class OverlayAndWifiLogicTest : StringSpec({
         ) shouldBe false
     }
 
-    "ColorCalibrationManager presets lift dark cervical midtones cleanly without washing out blacks or clipping red" {
+    "ColorCalibrationManager decoupled Luma-Chroma presets soften strong colors cleanly without cyan cast or boosting chroma on bright contrast" {
         ColorCalibrationManager.isNeutral(ColorCalibrationManager.NEUTRAL_PRESET) shouldBe true
         ColorCalibrationManager.isNeutral(ColorCalibrationManager.CLINICAL_BRIGHT_PRESET) shouldBe false
 
         // Neutral leaves RGB untouched
-        ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.NEUTRAL_PRESET) shouldBe Triple(175, 85, 90)
+        ColorCalibrationManager.transformRgb(185, 50, 55, ColorCalibrationManager.NEUTRAL_PRESET) shouldBe Triple(185, 50, 55)
 
-        // Clinical Bright preset lifts dark MS2 maroon (175, 85, 90) into bright soft clinical pink without clipping 255
-        val (cr, cg, cb) = ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
-        (cr in 190..225) shouldBe true
-        (cg in 120..150) shouldBe true
-        (cb in 125..155) shouldBe true
+        // Neutral gray stays 100% pure neutral (R==G==B, zero cyan/green cast) across all presets and low saturation
+        for (preset in listOf(
+            ColorCalibrationManager.CLINICAL_BRIGHT_PRESET,
+            ColorCalibrationManager.EXTRA_BRIGHT_RS_PRESET,
+            ColorCalibrationManager.NATURAL_BRIGHT_PRESET,
+            ColorCalibrationManager.CLINICAL_BRIGHT_PRESET.copy(saturation = 0.0f)
+        )) {
+            val (gr, gg, gb) = ColorCalibrationManager.transformRgb(150, 150, 150, preset)
+            (gr == gg && gg == gb) shouldBe true
+        }
 
-        // True black shadow (5, 5, 5) stays dark (< 28), avoiding milky gray fog
-        val (sr, sg, sb) = ColorCalibrationManager.transformRgb(5, 5, 5, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
-        (sr < 28 && sg < 28 && sb < 28) shouldBe true
+        // True Luma-Chroma decoupling: raising Exposure & Contrast does NOT amplify color strength (R-G)
+        val lowExp = ColorCalibrationManager.Config(exposure = 1.00f, contrast = 1.00f, brightness = 0f, saturation = 0.50f)
+        val highExpCon = ColorCalibrationManager.Config(exposure = 1.25f, contrast = 1.15f, brightness = 10f, saturation = 0.50f)
+        val (r1, g1, _) = ColorCalibrationManager.transformRgb(185, 50, 55, lowExp)
+        val (r2, g2, _) = ColorCalibrationManager.transformRgb(185, 50, 55, highExpCon)
+        (kotlin.math.abs((r1 - g1) - (r2 - g2)) <= 1) shouldBe true
+        (r2 > r1 && g2 > g1) shouldBe true
 
-        // Extra Bright RS preset is brighter than Clinical Bright while still avoiding pure-white red clipping on mucosa
-        val (er, eg, eb) = ColorCalibrationManager.transformRgb(175, 85, 90, ColorCalibrationManager.EXTRA_BRIGHT_RS_PRESET)
-        (er > cr && eg > cg && eb > cb) shouldBe true
-        (er < 245) shouldBe true
+        // Aktual Lembut tones down strong crimson (R-G: 135 -> ~70) while staying bright with crisp shadow and acetowhite headroom
+        val (cr, cg, cb) = ColorCalibrationManager.transformRgb(185, 50, 55, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
+        ((cr - cg) in 64..76) shouldBe true
+        (cg > 85 && cb > 85) shouldBe true
+        val (ar, ag, ab) = ColorCalibrationManager.transformRgb(210, 195, 200, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
+        (ar < 252 && ag < 250 && ab < 250) shouldBe true
+        val (sr, sg, sb) = ColorCalibrationManager.transformRgb(30, 22, 24, ColorCalibrationManager.CLINICAL_BRIGHT_PRESET)
+        (sr < 42 && sg < 42 && sb < 42) shouldBe true
+
+        // Soft Terang RS tones down color even further while staying brighter than Aktual Lembut
+        val (er, eg, _) = ColorCalibrationManager.transformRgb(185, 50, 55, ColorCalibrationManager.EXTRA_BRIGHT_RS_PRESET)
+        ((er - eg) < (cr - cg)) shouldBe true
+        (eg > cg) shouldBe true
     }
 })

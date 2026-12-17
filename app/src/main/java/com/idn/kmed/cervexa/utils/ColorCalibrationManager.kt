@@ -32,7 +32,7 @@ import kotlin.math.sin
 object ColorCalibrationManager {
 
     private const val PREFS_NAME = "cervexa_color_calibration"
-    private const val KEY_SAVED_DEFAULT_V4 = "device_saved_default_v4"
+    private const val KEY_SAVED_DEFAULT_V5 = "device_saved_default_v5"
     private const val KEY_PRESET_ID = "preset_id"
     private const val KEY_EXPOSURE = "exposure"
     private const val KEY_BRIGHTNESS = "brightness"
@@ -51,51 +51,52 @@ object ColorCalibrationManager {
 
     const val MIN_EXPOSURE = 0.80f
     const val MAX_EXPOSURE = 1.80f
+    const val MAX_SATURATION = 1.50f
 
     data class Config(
         val presetId: String = PRESET_CLINICAL_BRIGHT,
-        val exposure: Float = 1.28f,
-        val brightness: Float = 12f,
-        val contrast: Float = 1.04f,
-        val saturation: Float = 0.74f,
+        val exposure: Float = 1.10f,
+        val brightness: Float = 14f,
+        val contrast: Float = 1.08f,
+        val saturation: Float = 0.52f,
         val hue: Float = 0f,
-        val red: Float = 0.93f,
-        val green: Float = 1.02f,
-        val blue: Float = 1.03f
+        val red: Float = 1.00f,
+        val green: Float = 1.00f,
+        val blue: Float = 1.00f
     )
 
     val CLINICAL_BRIGHT_PRESET = Config(
         presetId = PRESET_CLINICAL_BRIGHT,
-        exposure = 1.28f,
-        brightness = 12f,
-        contrast = 1.04f,
-        saturation = 0.74f,
+        exposure = 1.10f,
+        brightness = 14f,
+        contrast = 1.08f,
+        saturation = 0.52f,
         hue = 0f,
-        red = 0.93f,
-        green = 1.02f,
-        blue = 1.03f
+        red = 1.00f,
+        green = 1.00f,
+        blue = 1.00f
     )
 
     val EXTRA_BRIGHT_RS_PRESET = Config(
         presetId = PRESET_EXTRA_BRIGHT_RS,
-        exposure = 1.42f,
+        exposure = 1.14f,
         brightness = 16f,
-        contrast = 1.05f,
-        saturation = 0.72f,
+        contrast = 1.12f,
+        saturation = 0.38f,
         hue = 0f,
-        red = 0.92f,
-        green = 1.03f,
-        blue = 1.04f
+        red = 1.00f,
+        green = 1.00f,
+        blue = 1.00f
     )
 
     val NATURAL_BRIGHT_PRESET = Config(
         presetId = PRESET_NATURAL_BRIGHT,
-        exposure = 1.24f,
-        brightness = 10f,
-        contrast = 1.03f,
-        saturation = 0.90f,
+        exposure = 1.10f,
+        brightness = 12f,
+        contrast = 1.06f,
+        saturation = 0.68f,
         hue = 0f,
-        red = 0.97f,
+        red = 1.00f,
         green = 1.00f,
         blue = 1.00f
     )
@@ -121,9 +122,9 @@ object ColorCalibrationManager {
     }
 
     fun presetDisplayName(id: String): String = when (id) {
-        PRESET_CLINICAL_BRIGHT -> "Cerah Klinis"
-        PRESET_EXTRA_BRIGHT_RS -> "Extra Terang RS"
-        PRESET_NATURAL_BRIGHT -> "Natural Terang"
+        PRESET_CLINICAL_BRIGHT -> "Aktual Lembut"
+        PRESET_EXTRA_BRIGHT_RS -> "Soft Terang RS"
+        PRESET_NATURAL_BRIGHT -> "Cerah Seimbang"
         PRESET_NEUTRAL -> "Asli (Netral)"
         else -> "Manual (Custom)"
     }
@@ -149,23 +150,28 @@ object ColorCalibrationManager {
             abs(a.blue - b.blue) < 0.005f
 
     /**
-     * Menghitung matriks warna 4x5 (20 float) gabungan:
-     * Saturation -> Hue (opsional) -> (Exposure Gain * Contrast * RGB Channel + Shadow Offset).
+     * Menghitung matriks warna 4x5 (20 float) dengan arsitektur Decoupled Luma-Chroma:
+     * x' = (Exposure * Contrast - Saturation) * Y + Saturation * x + ((1 - Contrast) * 128 + Brightness)
+     *
+     * - Exposure & Contrast HANYA mengatur kecerahan & ketajaman kontras luminans (Y),
+     *   tanpa pernah ikut memekatkan kepekatan warna (R-G, R-B, G-B).
+     * - Saturation menurunkan/menaikkan seluruh warna secara murni & presisi tanpa efek
+     *   kebiruan/kehijauan (putih & abu tetap 100% netral R'=G'=B').
+     * - Hue & RGB opsional di menu Lanjutan diterapkan bersih hanya bila nilainya diubah dari netral.
      */
     fun computeMatrixArray(cfg: Config): FloatArray {
-        val rw = 0.213f
-        val gw = 0.715f
-        val bw = 0.072f
-        val invSat = 1f - cfg.saturation
-        val rSat = rw * invSat
-        val gSat = gw * invSat
-        val bSat = bw * invSat
+        val rw = 0.299f
+        val gw = 0.587f
+        val bw = 0.114f
+        val lumaGain = cfg.exposure * cfg.contrast
+        val k = lumaGain - cfg.saturation
+        val offset = (1f - cfg.contrast) * 128f + cfg.brightness
 
         var current = floatArrayOf(
-            rSat + cfg.saturation, gSat, bSat, 0f, 0f,
-            rSat, gSat + cfg.saturation, bSat, 0f, 0f,
-            rSat, gSat, bSat + cfg.saturation, 0f, 0f,
-            0f, 0f, 0f, 1f, 0f
+            k * rw + cfg.saturation, k * gw,                  k * bw,                  0f, offset,
+            k * rw,                  k * gw + cfg.saturation, k * bw,                  0f, offset,
+            k * rw,                  k * gw,                  k * bw + cfg.saturation, 0f, offset,
+            0f,                      0f,                      0f,                      1f, 0f
         )
 
         if (abs(cfg.hue) >= 0.001f) {
@@ -178,18 +184,20 @@ object ColorCalibrationManager {
                 0.213f - 0.213f * c - 0.787f * s, 0.715f - 0.715f * c + 0.715f * s, 0.072f + 0.928f * c + 0.072f * s, 0f, 0f,
                 0f, 0f, 0f, 1f, 0f
             )
-            current = postConcat4x5(pre = current, post = hueMat)
+            current = postConcat4x5(pre = hueMat, post = current)
         }
 
-        val gain = cfg.exposure * cfg.contrast
-        val offset = (1f - cfg.contrast) * 128f + cfg.brightness
-        val gainContrastBrightness = floatArrayOf(
-            gain * cfg.red, 0f, 0f, 0f, offset,
-            0f, gain * cfg.green, 0f, 0f, offset,
-            0f, 0f, gain * cfg.blue, 0f, offset,
-            0f, 0f, 0f, 1f, 0f
-        )
-        return postConcat4x5(pre = current, post = gainContrastBrightness)
+        if (abs(cfg.red - 1f) >= 0.001f || abs(cfg.green - 1f) >= 0.001f || abs(cfg.blue - 1f) >= 0.001f) {
+            val rgbMat = floatArrayOf(
+                cfg.red, 0f, 0f, 0f, 0f,
+                0f, cfg.green, 0f, 0f, 0f,
+                0f, 0f, cfg.blue, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+            current = postConcat4x5(pre = current, post = rgbMat)
+        }
+
+        return current
     }
 
     /**
@@ -228,12 +236,12 @@ object ColorCalibrationManager {
 
     /**
      * Memuat konfigurasi warna Default perangkat.
-     * Bila perangkat belum pernah menekan "Simpan Default Device" pada skema v4,
-     * baik Standing Tablet maupun Smart TV otomatis memakai preset terang `Cerah Klinis`.
+     * Bila perangkat belum pernah menekan "Simpan Default Device" pada skema v5,
+     * baik Standing Tablet maupun Smart TV otomatis memakai preset `Aktual Lembut`.
      */
     fun loadDeviceDefault(ctx: Context): Config {
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_SAVED_DEFAULT_V4, false)) {
+        if (!prefs.getBoolean(KEY_SAVED_DEFAULT_V5, false)) {
             return CLINICAL_BRIGHT_PRESET
         }
         val presetId = prefs.getString(KEY_PRESET_ID, PRESET_CLINICAL_BRIGHT) ?: PRESET_CLINICAL_BRIGHT
@@ -242,7 +250,7 @@ object ColorCalibrationManager {
             exposure = prefs.getFloat(KEY_EXPOSURE, CLINICAL_BRIGHT_PRESET.exposure).coerceIn(MIN_EXPOSURE, MAX_EXPOSURE),
             brightness = prefs.getFloat(KEY_BRIGHTNESS, CLINICAL_BRIGHT_PRESET.brightness).coerceIn(-100f, 100f),
             contrast = prefs.getFloat(KEY_CONTRAST, CLINICAL_BRIGHT_PRESET.contrast).coerceIn(0f, 2f),
-            saturation = prefs.getFloat(KEY_SATURATION, CLINICAL_BRIGHT_PRESET.saturation).coerceIn(0f, 2f),
+            saturation = prefs.getFloat(KEY_SATURATION, CLINICAL_BRIGHT_PRESET.saturation).coerceIn(0f, MAX_SATURATION),
             hue = prefs.getFloat(KEY_HUE, 0f).coerceIn(-180f, 180f),
             red = prefs.getFloat(KEY_RED, CLINICAL_BRIGHT_PRESET.red).coerceIn(0f, 2f),
             green = prefs.getFloat(KEY_GREEN, CLINICAL_BRIGHT_PRESET.green).coerceIn(0f, 2f),
@@ -252,7 +260,7 @@ object ColorCalibrationManager {
 
     fun saveDeviceDefault(ctx: Context, cfg: Config) {
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
-            putBoolean(KEY_SAVED_DEFAULT_V4, true)
+            putBoolean(KEY_SAVED_DEFAULT_V5, true)
             putString(KEY_PRESET_ID, cfg.presetId)
             putFloat(KEY_EXPOSURE, cfg.exposure)
             putFloat(KEY_BRIGHTNESS, cfg.brightness)
@@ -286,7 +294,7 @@ object ColorCalibrationManager {
             exposure = b.getFloat("calib_$KEY_EXPOSURE", CLINICAL_BRIGHT_PRESET.exposure).coerceIn(MIN_EXPOSURE, MAX_EXPOSURE),
             brightness = b.getFloat("calib_$KEY_BRIGHTNESS", CLINICAL_BRIGHT_PRESET.brightness).coerceIn(-100f, 100f),
             contrast = b.getFloat("calib_$KEY_CONTRAST", CLINICAL_BRIGHT_PRESET.contrast).coerceIn(0f, 2f),
-            saturation = b.getFloat("calib_$KEY_SATURATION", CLINICAL_BRIGHT_PRESET.saturation).coerceIn(0f, 2f),
+            saturation = b.getFloat("calib_$KEY_SATURATION", CLINICAL_BRIGHT_PRESET.saturation).coerceIn(0f, MAX_SATURATION),
             hue = b.getFloat("calib_$KEY_HUE", 0f).coerceIn(-180f, 180f),
             red = b.getFloat("calib_$KEY_RED", CLINICAL_BRIGHT_PRESET.red).coerceIn(0f, 2f),
             green = b.getFloat("calib_$KEY_GREEN", CLINICAL_BRIGHT_PRESET.green).coerceIn(0f, 2f),
@@ -376,7 +384,7 @@ object ColorCalibrationManager {
             sbBrightness?.progress = (bInt + 100).coerceIn(0, 200)
             tvBrightnessVal?.text = if (bInt > 0) "+$bInt" else bInt.toString()
 
-            sbSaturation?.progress = (cfg.saturation * 100f).roundToInt().coerceIn(0, 200)
+            sbSaturation?.progress = (cfg.saturation * 100f).roundToInt().coerceIn(0, 150)
             tvSaturationVal?.text = String.format(Locale.US, "%.2f", cfg.saturation)
 
             sbContrast?.progress = (cfg.contrast * 100f).roundToInt().coerceIn(0, 200)
@@ -450,7 +458,7 @@ object ColorCalibrationManager {
             btnToggleAdvanced.text = if (willShow) {
                 "Sembunyikan Lanjutan ▴"
             } else {
-                "Lanjutan (Contrast, Hue & RGB) ▾"
+                "Lanjutan (Hue & RGB) ▾"
             }
         }
 

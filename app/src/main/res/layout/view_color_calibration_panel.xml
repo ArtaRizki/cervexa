@@ -40,7 +40,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="✓ Default: Cerah Klinis"
+                    android:text="✓ Default aktif: Aktual Lembut"
                     android:textColor="#7EE2A8"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -86,7 +86,7 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:paddingHorizontal="6dp"
-                android:text="Cerah Klinis"
+                android:text="Aktual Lembut"
                 android:textAllCaps="false"
                 android:textColor="@android:color/white"
                 android:textSize="12sp" />
@@ -99,7 +99,7 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:paddingHorizontal="6dp"
-                android:text="Extra Terang RS"
+                android:text="Soft Terang RS"
                 android:textAllCaps="false"
                 android:textColor="@android:color/white"
                 android:textSize="12sp" />
@@ -120,7 +120,7 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:paddingHorizontal="6dp"
-                android:text="Natural Terang"
+                android:text="Cerah Seimbang"
                 android:textAllCaps="false"
                 android:textColor="@android:color/white"
                 android:textSize="12sp" />
@@ -177,7 +177,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Primary Controls -->
+        <!-- Primary Controls (Decoupled: Exposure/Contrast/Brightness do NOT boost Saturation) -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -196,7 +196,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Exposure (Cahaya)"
+                android:text="Exposure (Terang)"
                 android:textColor="@android:color/white"
                 android:textSize="12sp" />
 
@@ -204,7 +204,7 @@
                 android:id="@+id/tvExposureVal"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="1.28x"
+                android:text="1.10x"
                 android:textColor="#FFE082"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -214,10 +214,76 @@
             android:id="@+id/sbExposure"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="6dp"
             android:max="100"
-            android:progress="48"
+            android:progress="30"
             android:progressTint="#FFE082"
+            android:thumbTint="@android:color/white" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Contrast (Ketajaman)"
+                android:textColor="@android:color/white"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvContrastVal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1.08"
+                android:textColor="#80DEEA"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/sbContrast"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:max="200"
+            android:progress="108"
+            android:progressTint="#80DEEA"
+            android:thumbTint="@android:color/white" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Saturation (Kuat Warna)"
+                android:textColor="@android:color/white"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvSaturationVal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0.52"
+                android:textColor="#F48FB1"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/sbSaturation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:max="150"
+            android:progress="52"
+            android:progressTint="#F48FB1"
             android:thumbTint="@android:color/white" />
 
         <LinearLayout
@@ -237,7 +303,7 @@
                 android:id="@+id/tvBrightnessVal"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="+12"
+                android:text="+14"
                 android:textColor="@android:color/white"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -248,43 +314,11 @@
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
             android:max="200"
-            android:progress="112"
+            android:progress="114"
             android:progressTint="#DDDDDD"
             android:thumbTint="@android:color/white" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Saturation (Kepekatan)"
-                android:textColor="@android:color/white"
-                android:textSize="12sp" />
-
-            <TextView
-                android:id="@+id/tvSaturationVal"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="0.74"
-                android:textColor="@android:color/white"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <SeekBar
-            android:id="@+id/sbSaturation"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:max="200"
-            android:progress="74"
-            android:progressTint="#DDDDDD"
-            android:thumbTint="@android:color/white" />
-
-        <!-- Collapsible Advanced RGB/Contrast/Hue -->
+        <!-- Collapsible Advanced Hue & RGB -->
         <Button
             android:id="@+id/btnToggleAdvancedColor"
             android:layout_width="match_parent"
@@ -292,7 +326,7 @@
             android:backgroundTint="#26FFFFFF"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="Lanjutan (Contrast, Hue &amp; RGB) ▾"
+            android:text="Lanjutan (Hue &amp; RGB) ▾"
             android:textAllCaps="false"
             android:textColor="#CFD8DC"
             android:textSize="11sp" />
@@ -304,38 +338,6 @@
             android:layout_marginTop="8dp"
             android:orientation="vertical"
             android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Contrast"
-                    android:textColor="@android:color/white"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/tvContrastVal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="1.04"
-                    android:textColor="@android:color/white"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <SeekBar
-                android:id="@+id/sbContrast"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:max="200"
-                android:progress="104"
-                android:progressTint="#DDDDDD"
-                android:thumbTint="@android:color/white" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -386,7 +388,7 @@
                     android:id="@+id/tvRedVal"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0.93"
+                    android:text="1.00"
                     android:textColor="#FF8888"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -397,7 +399,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
                 android:max="200"
-                android:progress="93"
+                android:progress="100"
                 android:progressTint="#FF8888"
                 android:thumbTint="@android:color/white" />
 
@@ -418,7 +420,7 @@
                     android:id="@+id/tvGreenVal"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="1.02"
+                    android:text="1.00"
                     android:textColor="#66E0D7"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -429,7 +431,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
                 android:max="200"
-                android:progress="102"
+                android:progress="100"
                 android:progressTint="#66E0D7"
                 android:thumbTint="@android:color/white" />
 
@@ -450,7 +452,7 @@
                     android:id="@+id/tvBlueVal"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="1.03"
+                    android:text="1.00"
                     android:textColor="#5CC9E6"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -461,7 +463,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="4dp"
                 android:max="200"
-                android:progress="103"
+                android:progress="100"
                 android:progressTint="#5CC9E6"
                 android:thumbTint="@android:color/white" />
         </LinearLayout>
